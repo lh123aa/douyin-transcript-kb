@@ -27,8 +27,18 @@ python scripts/douyin_kb.py build --url "https://www.douyin.com/user/MS4wLjABAAA
 ## 前置条件
 
 ```bash
+# Windows 一键（装依赖 + 自检 + 预下模型）
+powershell -ExecutionPolicy Bypass -File install.ps1
+# macOS / Linux
+bash install.sh
+```
+
+手动装也行：
+
+```bash
 pip install -r scripts/requirements.txt
 ffmpeg -version        # 需要 ffmpeg 抽音轨，不在 PATH 时用 DOUYIN_KB_FFMPEG 指定全路径
+python scripts/douyin_kb.py doctor --prefetch   # 自检并预先下载/加载模型
 ```
 
 视频下载用 httpx 流式，不依赖系统 curl。
@@ -48,6 +58,9 @@ ffmpeg -version        # 需要 ffmpeg 抽音轨，不在 PATH 时用 DOUYIN_KB_
    ```
 3. 都没有 → 脚本自动开 headless 抓匿名 cookie，只能看第一页
 
+cookie 文件默认在 `~/.douyin-kb/cookie.json`，可用 `DOUYIN_KB_COOKIE` 指定。
+本地文件只有匿名 cookie 时，脚本会先去 9333 找登录态，不会直接认命只抓一页。
+
 ## 用法
 
 ```bash
@@ -66,6 +79,9 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
 
 `doctor` 全绿再开跑。cookie 没登录态时它会直接标红，不会让你白跑一页。
 
+采集中 cookie 过期（403 / 空包）会**自动从 CloakBrowser(9333) 续期一次**并重试，新 cookie 写回文件；
+不想让它碰浏览器就设 `DOUYIN_KB_NO_AUTO_COOKIE=1`。
+
 有失败条目时退出码为 2，运行结果落在 `_state/last_run.json`，方便定时任务判读。
 
 `--url` 支持主页链接、`v.douyin.com` 短链、整段分享口令。也接受直接的 `MS4wLjABAAAA...`。
@@ -82,12 +98,14 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
 ## 开发与测试
 
 ```bash
-python -m unittest discover -s tests -v     # 23 个用例，不联网、不加载模型，约 0.2 秒
+python -m unittest discover -s tests -v     # 29 个用例，不联网、不加载模型，约 0.15 秒
 python scripts/douyin_kb.py --version
 ```
 
 测试覆盖：链接解析、文件名去重、标点规整、分段、时长兼容（`14:21`/毫秒/秒）、
-state 迁移、落盘幂等（内容没变就不重写、mtime 不动）、同名标题不互相覆盖、旧文件在写成功后清理。
+state 迁移、落盘幂等（内容没变就不重写、mtime 不动）、同名标题不互相覆盖、旧文件在写成功后清理、
+cookie 失效时自动续期（命中/没登录态/被环境变量关掉三种分支）。
+CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml`。
 
 ## 定时追更
 
@@ -115,7 +133,7 @@ state 迁移、落盘幂等（内容没变就不重写、mtime 不动）、同�
 - 图文作品（无音轨）跳过，不生成文案
 - 纯音乐/BGM 视频转写为空，会在 `state.json` 记 `error`
 - 编号按点赞排名，每次 build 会整体重排（标题、视频ID 不变）
-- cookie 会过期，定时任务需要监控日志里的"作品数骤降"
+- cookie 失效时会自动续期一次，但前提是本机 9333 的 CloakBrowser 开着且登录着抖音；纯服务器环境仍需人工换 cookie
 - 仅供个人学习研究，请遵守抖音用户协议与著作权规定，不要二次分发他人内容
 
 ## 目录
@@ -123,13 +141,26 @@ state 迁移、落盘幂等（内容没变就不重写、mtime 不动）、同�
 ```
 .
 ├── SKILL.md                    # 给 Agent 用的 SOP（同样的流程，含失败处置表）
+├── install.ps1 / install.sh    # 一键装依赖 + 自检 + 预下模型
 ├── scripts/
-│   ├── douyin_kb.py            # 单文件入口：build / cookie
+│   ├── douyin_kb.py            # 单文件入口：build / cookie / doctor
 │   └── requirements.txt
+├── tests/test_core.py          # 29 个离线单测
+├── .github/workflows/ci.yml    # ubuntu/windows × py3.9/3.12
 └── vendor/dtk/                 # a_bogus 签名器（Apache-2.0，见 NOTICE.md）
 ```
 
 ## 变更记录
+
+**1.2.0**
+
+- cookie 自愈：采集中首包失败（403/空包）自动从 CloakBrowser(9333) 重取登录态并重试一次，新 cookie 写回文件；
+  可用 `DOUYIN_KB_NO_AUTO_COOKIE=1` 关闭。匿名 cookie 不再覆盖已有的 cookie 文件
+- `doctor --prefetch`：把模型真的下载并加载一遍，部署时一次备齐
+- 新增 `install.ps1` / `install.sh` 一键部署
+- 新增 GitHub Actions CI（ubuntu + windows × py3.9/3.12）
+- 新增 3 个单测覆盖 cookie 续期分支；修掉 manifest 读取未关文件的 ResourceWarning
+- 本地 cookie 只有匿名态时先去 9333 找登录态；支持 `DOUYIN_KB_COOKIE` 指定 cookie 路径
 
 **1.1.0**
 

@@ -3,12 +3,14 @@
 
 跑法：python -m unittest discover -s tests -v
 """
+import asyncio
 import json
 import os
 import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -189,6 +191,90 @@ class TestAtomicWrite(unittest.TestCase):
             kb.atomic_write(p, "hello")
             self.assertEqual(open(p, encoding="utf-8").read(), "hello")
             self.assertEqual([f for f in os.listdir(d) if f.endswith(".tmp")], [])
+
+
+class TestAutoCookie(unittest.TestCase):
+    """cookie 失效时自动续期一次（不发真请求）。"""
+
+    def setUp(self):
+        self._client = kb.Client
+        self._get = kb.get_cookie
+        self._env = os.environ.pop("DOUYIN_KB_NO_AUTO_COOKIE", None)
+
+    def tearDown(self):
+        kb.Client = self._client
+        kb.get_cookie = self._get
+        os.environ.pop("DOUYIN_KB_NO_AUTO_COOKIE", None)
+        if self._env is not None:
+            os.environ["DOUYIN_KB_NO_AUTO_COOKIE"] = self._env
+
+    def _install(self, new_ck):
+        calls = {"refresh": 0}
+
+        class FakeCli:
+            last_status = 403
+
+            def __init__(self, ck):
+                self.ck = ck
+                self.closed = False
+
+            async def close(self):
+                self.closed = True
+
+        def fake_get(refresh, path):
+            calls["refresh"] += 1
+            return new_ck
+
+        kb.Client = FakeCli
+        kb.get_cookie = fake_get
+
+        async def fn(cli):
+            return "ok" if cli.ck.get("sessionid") == "new" else None
+
+        return FakeCli, fn, calls
+
+    def test_refresh_recovers(self):
+        old, new = {"sessionid": "old"}, {"sessionid": "new"}
+        FakeCli, fn, calls = self._install(new)
+        cli, ck, res = asyncio.run(kb.retry_with_fresh_cookie(FakeCli(old), old, "x.json", fn))
+        self.assertEqual(res, "ok")
+        self.assertEqual(ck, new)
+        self.assertEqual(calls["refresh"], 1)
+
+    def test_no_session_does_not_retry(self):
+        old = {"sessionid": "old"}
+        FakeCli, fn, calls = self._install({"ttwid": "anon"})
+        cli, ck, res = asyncio.run(kb.retry_with_fresh_cookie(FakeCli(old), old, "x.json", fn))
+        self.assertIsNone(cli)
+        self.assertIsNone(res)
+        self.assertEqual(ck, old)
+
+    def test_env_disables_auto_refresh(self):
+        os.environ["DOUYIN_KB_NO_AUTO_COOKIE"] = "1"
+        old = {"sessionid": "old"}
+        FakeCli, fn, calls = self._install({"sessionid": "new"})
+        cli, ck, res = asyncio.run(kb.retry_with_fresh_cookie(FakeCli(old), old, "x.json", fn))
+        self.assertIsNone(res)
+        self.assertEqual(calls["refresh"], 0)
+
+
+class TestGetCookie(unittest.TestCase):
+    """本地 cookie 没登录态时，应先去 9333 找登录态，而不是直接认命只抓一页。"""
+
+    def test_anonymous_file_prefers_cdp_login(self):
+        saved = {}
+        with unittest.mock.patch.object(kb, "load_cookie", lambda p: {"ttwid": "anon"}), \
+             unittest.mock.patch.object(kb, "cookie_from_cdp", lambda: {"sessionid": "s1", "ttwid": "t"}), \
+             unittest.mock.patch.object(kb, "save_cookie", lambda ck, p: saved.update(ck)):
+            ck = kb.get_cookie(False, "x.json")
+        self.assertEqual(ck.get("sessionid"), "s1")
+        self.assertEqual(saved.get("sessionid"), "s1")
+
+    def test_anonymous_file_kept_when_no_browser(self):
+        with unittest.mock.patch.object(kb, "load_cookie", lambda p: {"ttwid": "anon"}), \
+             unittest.mock.patch.object(kb, "cookie_from_cdp", lambda: {}):
+            ck = kb.get_cookie(False, "x.json")
+        self.assertEqual(ck, {"ttwid": "anon"})
 
 
 if __name__ == "__main__":

@@ -39,6 +39,16 @@ python scripts/douyin_kb.py doctor --url "https://www.douyin.com/user/MS4w..."
 全 ✅ 才开跑。出现 ❌ 就按提示处理，别硬跑——cookie 失效时它会白跑一页。
 自检判定翻页用的是接口的 `has_more` + 第二页实际条数，不再靠"≤20 条"猜（账号本身只有十几条也不会误报）。
 
+首次部署想连模型一起备好，加 `--prefetch`（会真的下载并加载一遍模型）：
+
+```bash
+python scripts/douyin_kb.py doctor --prefetch
+```
+
+Windows 也可以一把梭：`powershell -ExecutionPolicy Bypass -File install.ps1`（macOS/Linux 用 `bash install.sh`）。
+
+**cookie 会自愈**：build 采集中如果首个请求失败（403 / 空包），脚本会自动从 CloakBrowser(9333) 重取一次登录态 cookie 再重试，成功后会把新 cookie 写回文件。浏览器没开或没登录就照常报错退出（退出码 2）。不想让它自动取，设 `DOUYIN_KB_NO_AUTO_COOKIE=1`。
+
 改完代码先跑单元测试（不联网、不加载模型，0.2 秒）：
 
 ```bash
@@ -66,6 +76,9 @@ python scripts/douyin_kb.py cookie --refresh
 
 没有 9333 时，手工导出：浏览器登录抖音 → 开发者工具 → Network → 任意 `douyin.com` 请求 →
 复制 Cookie 头 → 存成 JSON（`{"name":"value", ...}`）→ `--cookie path/to/cookie.json`。
+
+cookie 文件默认 `~/.douyin-kb/cookie.json`，也可用 `DOUYIN_KB_COOKIE` 指过去，省得每次带 `--cookie`。
+文件里只有匿名 cookie 时，脚本会先试 9333 的登录态，再退回匿名。
 
 **2. 先看清单，确认账号抓对了**
 
@@ -133,7 +146,8 @@ head -30 "知识库/01-原文文案/01-xxx.md"
 |---|---|---|
 | 线上作品 ≈20 条，翻页只有一页 | cookie 无 `sessionid` | 登录抖音后 `cookie --refresh` |
 | `被风控拦截(403)` | 签名失效 **或** cookie 和设备指纹不匹配 | 先换回原机器 cookie；仍 403 才是签名问题，更新 `vendor/dtk` |
-| `cookie 失效或接口拦截` | 签名/风控/cookie 过期 | 重跑 `cookie --refresh`；仍失败换 IP |
+| `cookie 失效或接口拦截` | 签名/风控/cookie 过期 | 1.2.0 起会自动从 9333 续期一次；没续上就手动 `cookie --refresh` |
+| 自动续期也没成功 | CloakBrowser 没开 / 没登录抖音 | 打开 9333 的浏览器确认已登录，再跑 `cookie --refresh` |
 | 视频下载失败 | 直链有时效 | 重跑一次，直链会重新签发 |
 | 转写为空 | 纯音乐/无口播/音轨异常 | 该条记 error，人工补或跳过 |
 | 转写又慢又糊 | Windows CPU 只有 0.5x 实时 | 加 `--beam 1`；仍慢换 8 核机器（3.5x），或 `--model base` |
@@ -150,8 +164,9 @@ head -30 "知识库/01-原文文案/01-xxx.md"
   --url "https://www.douyin.com/user/MS4w..." --out /path/to/知识库 >> /tmp/douyin_kb.log 2>&1
 ```
 
-Windows 用计划任务调同一条命令。**注意 cookie 会过期**，失效后日志里会出现
-"线上作品 21 条" 这类异常，需要重新登录刷新 cookie。
+Windows 用计划任务调同一条命令。**cookie 过期会自动续期一次**（需 9333 的 CloakBrowser 已登录抖音）；
+续期失败时日志里会出现"线上作品 21 条"这类异常，重新登录刷新 cookie 即可。
+不想让定时任务碰浏览器（比如跑在无头服务器），设 `DOUYIN_KB_NO_AUTO_COOKIE=1`，失败就让退出码提醒你。
 
 定时任务建议先 doctor 再 build，退出码非 0 就说明要人看：
 

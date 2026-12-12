@@ -10,10 +10,17 @@
     python douyin_kb.py build  --url "..." --dry-run          # 只列清单，不下载不转写
     python douyin_kb.py cookie --refresh                      # 刷新登录 cookie
 """
-import argparse, datetime, json, os, re, subprocess, sys, time
+import argparse
 import asyncio
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import time
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 STATE_SCHEMA = 2
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,14 +28,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "vendor"))
 
 import httpx
 from dtk.core.types import Platform
+from dtk.platforms.douyin.endpoints import DouyinAPIEndpoints as EP
+from dtk.platforms.douyin.params import author_posts_params, content_detail_params
 from dtk.signing.base import RequestSpec, SigningSession, StaticFingerprint
 from dtk.signing.native.signer import NativeSigner
-from dtk.platforms.douyin.params import author_posts_params, content_detail_params
-from dtk.platforms.douyin.endpoints import DouyinAPIEndpoints as EP
 
 # dtk 默认打 debug 日志，压到 WARNING 免得刷屏
 try:
     import logging as _logging
+
     import structlog as _structlog
     _structlog.configure(wrapper_class=_structlog.make_filtering_bound_logger(_logging.WARNING))
 except Exception:
@@ -37,7 +45,7 @@ except Exception:
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 HOME = os.path.expanduser("~")
-COOKIE_FILE = os.path.join(HOME, ".douyin-kb", "cookie.json")
+COOKIE_FILE = os.environ.get("DOUYIN_KB_COOKIE") or os.path.join(HOME, ".douyin-kb", "cookie.json")
 CDP_ENDPOINT = "http://127.0.0.1:9333"
 ASR_PROMPT = "以下是普通话口播，可能涉及跨境电商、独立站、AI、RPA、供应链、选品。"
 
@@ -170,22 +178,54 @@ def get_cookie(refresh=False, path=None):
     """取 cookie：优先本地文件；无登录态时尝试 CloakBrowser(9333)，再兜底 headless。"""
     path = path or COOKIE_FILE
     ck = {} if refresh else load_cookie(path)
-    if ck:
-        if ck.get("sessionid"):
-            log(f"复用本地 cookie（有登录态，{len(ck)} 条）")
-        else:
-            log(f"复用本地 cookie（{len(ck)} 条，⚠ 无 sessionid：只能取最新 1 页）")
+    if ck and ck.get("sessionid"):
+        log(f"复用本地 cookie（有登录态，{len(ck)} 条）")
         return ck
-    ck = cookie_from_cdp()
-    if ck.get("sessionid"):
+    if ck:
+        log(f"本地 cookie {len(ck)} 条但无 sessionid，先看看 9333 有没有登录态")
+    cdp = cookie_from_cdp()
+    if cdp.get("sessionid"):
         log("从 CloakBrowser(9333) 读到登录态 cookie")
-        save_cookie(ck, path)
+        save_cookie(cdp, path)
+        return cdp
+    if ck:
+        log(f"复用本地 cookie（{len(ck)} 条，⚠ 无 sessionid：只能取最新 1 页）")
         return ck
     log("9333 上没有登录态浏览器，尝试 headless 匿名取 cookie")
     ck2 = cookie_from_harvest()
-    if ck2:
+    if ck2 and not os.path.exists(path):
+        # 不拿匿名 cookie 覆盖已有文件：那份文件可能是已失效的登录态，留着才对得上设备指纹
         save_cookie(ck2, path)
     return ck2 or ck
+
+
+async def retry_with_fresh_cookie(cli, ck, ck_path, fn):
+    """先用手上的 cookie 跑 fn；失败就尝试从浏览器续期一次。
+
+    返回 (可用 client 或 None, 当前 cookie, fn 结果 或 None)。
+    """
+    res = await fn(cli)
+    if res is not None:
+        return cli, ck, res
+    await cli.close()
+    if os.environ.get("DOUYIN_KB_NO_AUTO_COOKIE"):
+        return None, ck, None
+    log("请求失败，尝试自动续期 cookie（CloakBrowser 9333 需开着且已登录抖音）…")
+    try:
+        ck2 = get_cookie(True, ck_path)
+    except Exception as e:
+        log(f"自动续期异常：{e}")
+        ck2 = {}
+    if not ck2 or not ck2.get("sessionid") or ck2 == ck:
+        log("没拿到新的登录态（浏览器没开或没登录），保持原样")
+        return None, ck, None
+    cli2 = Client(ck2)
+    res2 = await fn(cli2)
+    if res2 is None:
+        await cli2.close()
+        return None, ck2, None
+    log(f"cookie 已自动续期（{len(ck2)} 条），继续")
+    return cli2, ck2, res2
 
 
 # ---------------------------------------------------------------- 采集
@@ -353,8 +393,8 @@ def find_ffmpeg():
 
 
 def load_asr(model_size, download_root):
-    from faster_whisper import WhisperModel
     import opencc
+    from faster_whisper import WhisperModel
     model = WhisperModel(model_size, device="cpu", compute_type="int8", download_root=download_root)
     return model, opencc.OpenCC("t2s")
 
@@ -393,9 +433,12 @@ def paragraphs(rows, cc, gap=1.2, maxlen=220):
     out, buf, n, last = [], [], 0, 0.0
     for r in rows:
         if buf and (r["start"] - last > gap or n >= maxlen):
-            out.append("".join(buf)); buf, n = [], 0
+            out.append("".join(buf))
+            buf, n = [], 0
         t = BULLET_RE.sub("", normalize(cc.convert(r["text"]))).strip()
-        buf.append(t); n += len(t); last = r["end"]
+        buf.append(t)
+        n += len(t)
+        last = r["end"]
     if buf:
         out.append("".join(buf))
     return [p for p in (x.strip() for x in out) if p]
@@ -469,7 +512,8 @@ def render(ws, account, state):
     old = []
     if os.path.exists(man_path):
         try:
-            old = json.load(open(man_path, encoding="utf-8"))
+            with open(man_path, encoding="utf-8") as f:
+                old = json.load(f)
         except Exception:
             old = []
     if not isinstance(old, list):
@@ -583,7 +627,7 @@ def cleanup_leftovers(ws, max_age=3600):
 
 
 # ---------------------------------------------------------------- 主流程
-async def run_build(args, ck):
+async def run_build(args, ck, ck_path):
     ws = os.path.abspath(args.out)
     for d in ("01-原文文案", "_cache/audio", "_state"):
         os.makedirs(os.path.join(ws, d), exist_ok=True)
@@ -598,22 +642,37 @@ async def run_build(args, ck):
     if kind == "video":
         # 单条视频链接：用详情接口反查作者，再按作者整体采集
         log(f"这是单条视频 {val}，反查作者…")
-        d = await cli.get(EP.POST_DETAIL, content_detail_params(aweme_id=val))
+
+        async def _detail(c):
+            d = await c.get(EP.POST_DETAIL, content_detail_params(aweme_id=val))
+            au = ((d or {}).get("aweme_detail") or {}).get("author") or {}
+            return d if au.get("sec_uid") else None
+
+        cli, ck, d = await retry_with_fresh_cookie(cli, ck, ck_path, _detail)
+        if d is None:
+            raise SystemExit("视频详情拿不到作者信息（cookie 失效，自动续期也没成功）。"
+                             "请直接贴主页地址，或先跑 cookie --refresh。")
         au = ((d or {}).get("aweme_detail") or {}).get("author") or {}
         sec_uid = au.get("sec_uid")
-        if not sec_uid:
-            await cli.close()
-            raise SystemExit("视频详情拿不到作者信息（cookie 可能失效）。请直接贴主页地址。")
         log(f"作者：{au.get('nickname')}  {sec_uid}")
     else:
         sec_uid = val
     state["sec_uid"] = sec_uid
     log(f"sec_user_id: {sec_uid}")
 
-    items, err, author = await fetch_all(cli, sec_uid)
-    if items is None:
-        await cli.close()
-        raise SystemExit(f"采集失败：{err}")
+    last_err = {"msg": ""}
+
+    async def _posts(c):
+        its, e, au2 = await fetch_all(c, sec_uid)
+        if its is None:
+            last_err["msg"] = e
+            return None
+        return its, e, au2
+
+    cli, ck, res = await retry_with_fresh_cookie(cli, ck, ck_path, _posts)
+    if res is None:
+        raise SystemExit(f"采集失败：{last_err['msg'] or 'cookie 失效且自动续期没成功'}")
+    items, err, author = res
     name = args.account or author or sec_uid[-8:]
     await cli.close()
     state["account"] = name
@@ -820,6 +879,14 @@ def doctor(args, ck_path):
     else:
         warn("没给 --url，跳过接口连通性检查（加 --url 可实测）")
 
+    if getattr(args, "prefetch", False):
+        log("【附加】模型预加载")
+        try:
+            load_asr(args.model, model_dir)
+            ok(f"{args.model} 可加载（模型已就绪）")
+        except Exception as e:
+            err(f"模型加载失败：{e}")
+
     log("")
     log("结论：" + ("全部通过，可以开跑" if bad == 0 else f"{bad} 项需要先处理"))
     return 0 if bad == 0 else 1
@@ -850,6 +917,7 @@ def main():
     d.add_argument("--model", default="small", help="要检查的模型名")
     d.add_argument("--cookie", help="指定 cookie.json 路径")
     d.add_argument("--log-file", help="同时写日志文件")
+    d.add_argument("--prefetch", action="store_true", help="顺手把模型下载/加载一遍（首次部署用）")
     args = ap.parse_args()
 
     set_log_file(getattr(args, "log_file", None))
@@ -868,7 +936,7 @@ def main():
     ck = get_cookie(args.refresh_cookie, ck_path)
     if not ck:
         raise SystemExit("拿不到 cookie。请先在有登录态浏览器的机器上跑，或用 --cookie 指定 cookie.json。")
-    raise SystemExit(asyncio.run(run_build(args, ck)))
+    raise SystemExit(asyncio.run(run_build(args, ck, ck_path)))
 
 
 if __name__ == "__main__":
