@@ -77,6 +77,10 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --limit 2
 
 # 全量
 python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
+
+# 已有旧版知识库（只有 md、没有 _state/state.json）？先接管再增量
+python scripts/douyin_kb.py adopt --out ./知识库
+python scripts/douyin_kb.py build --url "..." --out ./知识库 --dry-run   # 确认 0 条待抓
 ```
 
 `doctor` 全绿再开跑。cookie 没登录态时它会直接标红，不会让你白跑一页。
@@ -100,7 +104,7 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
 ## 开发与测试
 
 ```bash
-python -m unittest discover -s tests -v     # 31 个用例，不联网、不加载模型，约 0.15 秒
+python -m unittest discover -s tests -v     # 33 个用例，不联网、不加载模型，约 0.15 秒
 python scripts/douyin_kb.py --version
 ```
 
@@ -135,6 +139,7 @@ CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml
 - 图文作品（无音轨）跳过，不生成文案
 - 纯音乐/BGM 视频转写为空，会在 `state.json` 记 `error`
 - 编号按点赞排名，每次 build 会整体重排（标题、视频ID 不变）
+- 旧版知识库（只有 md、没有 `_state/state.json`）直接 build 会被拒绝：先 `adopt`。接管只保留「## 全文」，自己加的金句/要点等章节不会带进来
 - cookie 失效时会自动续期一次，但前提是本机 9333 的 CloakBrowser 开着且登录着抖音；纯服务器环境仍需人工换 cookie
 - 仅供个人学习研究，请遵守抖音用户协议与著作权规定，不要二次分发他人内容
 
@@ -147,7 +152,7 @@ CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml
 ├── scripts/
 │   ├── douyin_kb.py            # 单文件入口：build / cookie / doctor
 │   └── requirements.txt
-├── tests/test_core.py          # 31 个离线单测
+├── tests/test_core.py          # 33 个离线单测
 ├── .github/workflows/ci.yml    # ubuntu/windows × py3.9/3.12
 └── vendor/dtk/                 # a_bogus 签名器（Apache-2.0，见 NOTICE.md）
 ```
@@ -166,6 +171,7 @@ CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml
 - Windows 非 UTF-8 控制台（cp936/cp1252）不再因 ✅/→ 等字符崩掉
 - 明确最低 Python 3.12（签名器用 `enum.StrEnum` 与 PEP 695 泛型）；CI 覆盖 3.12/3.13 × ubuntu/windows，并跑 ruff
 - 贴单条视频链接时，这条会被排到队首（`--limit 1` 处理的就是它，不再按点赞抢第一条）
+- 新增 `adopt`：把旧版知识库（md + YAML 头）接管成 state，按点赞统一重排编号；空 state 但目录里有 md 时 build 会拒绝执行，防止重复编号
 
 **1.1.0**
 

@@ -288,5 +288,21 @@ class TestPrioritize(unittest.TestCase):
         self.assertEqual(kb.prioritize(items), items)
 
 
+class TestAdopt(unittest.TestCase):
+    def test_parse_meta_and_paras(self):
+        text = ("---\n视频ID: 123\n标题: 你好：世界\n点赞: 8.5万\n---\n\n"
+                "# 你好\n\n## 全文\n\n第一段。\n\n第二段。\n\n## 金句\n\n不该进来\n")
+        meta, body = kb.parse_meta(text)
+        self.assertEqual(meta["视频ID"], "123")
+        self.assertEqual(meta["标题"], "你好：世界")
+        self.assertEqual(kb.body_paras(body), ["第一段。", "第二段。"])
+
+    def test_parse_count(self):
+        self.assertEqual(kb.parse_count("8.5万"), 85000)
+        self.assertEqual(kb.parse_count("142,755"), 142755)
+        self.assertEqual(kb.parse_count("1.2k"), 1200)
+        self.assertEqual(kb.parse_count(""), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

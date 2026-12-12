@@ -644,6 +644,111 @@ def cleanup_leftovers(ws, max_age=3600):
                 pass
 
 
+# ---------------------------------------------------------------- 接管旧知识库
+FM_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.S)
+
+
+def parse_meta(text):
+    """拆出 md 的 YAML 头（只认 `键: 值`，不引第三方 yaml）。"""
+    m = FM_RE.match(text)
+    if not m:
+        return {}, text
+    meta = {}
+    for line in m.group(1).splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            meta[k.strip()] = v.strip()
+    return meta, text[m.end():]
+
+
+def parse_count(v):
+    """'8.5万' / '142,755' / '1.2k' → 整数。"""
+    s = str(v or "").replace(",", "").strip()
+    mult = 1
+    for unit, mu in (("万", 10000), ("w", 10000), ("W", 10000),
+                     ("千", 1000), ("k", 1000), ("K", 1000)):
+        if s.endswith(unit):
+            mult, s = mu, s[:-len(unit)]
+            break
+    m = re.search(r"\d+(?:\.\d+)?", s)
+    return int(float(m.group()) * mult) if m else 0
+
+
+def body_paras(body):
+    """取「## 全文」之后的正文，按空行分段；遇到下一个二级标题就停。"""
+    m = re.search(r"^##\s*全文\s*$", body, re.M)
+    seg = body[m.end():] if m else body
+    seg = re.split(r"^##\s+", seg, maxsplit=1, flags=re.M)[0]
+    out = []
+    for block in re.split(r"\n\s*\n", seg):
+        t = block.strip()
+        if not t or t.startswith("#") or t.startswith(">"):
+            continue
+        out.append(re.sub(r"\s*\n\s*", " ", t))
+    return out
+
+
+def adopt(ws, account=None):
+    """把旧版知识库的 01-原文文案/*.md 接管进 state，之后就能增量更新、统一编号。"""
+    ws = os.path.abspath(ws)
+    md_dir = os.path.join(ws, "01-原文文案")
+    if not os.path.isdir(md_dir):
+        log(f"没有目录：{md_dir}")
+        return 2
+    state_path = os.path.join(ws, "_state", "state.json")
+    man_path = os.path.join(ws, "_state", "manifest.json")
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    state = load_state(state_path)
+    vids = state.setdefault("videos", {})
+    man = []
+    if os.path.exists(man_path):
+        try:
+            with open(man_path, encoding="utf-8") as f:
+                man = json.load(f)
+        except Exception:
+            man = []
+    man = man if isinstance(man, list) else []
+
+    added = skipped = 0
+    name = account or state.get("account") or ""
+    for fn in sorted(os.listdir(md_dir)):
+        if not fn.endswith(".md"):
+            continue
+        with open(os.path.join(md_dir, fn), encoding="utf-8-sig") as f:
+            text = f.read()
+        meta, body = parse_meta(text)
+        aid = (meta.get("视频ID") or "").strip()
+        if not aid:
+            log(f"  跳过（没有视频ID）：{fn}")
+            skipped += 1
+            continue
+        if aid in vids and vids[aid].get("paras"):
+            skipped += 1
+            continue
+        name = name or meta.get("博主") or ""
+        paras = body_paras(body)
+        vids[aid] = {
+            "aweme_id": aid,
+            "desc": meta.get("标题") or re.sub(r"^\d+-|\.md$", "", fn),
+            "create_time": 0,
+            "duration_ms": _duration_seconds({"duration": meta.get("时长")}) * 1000,
+            "likes": parse_count(meta.get("点赞")),
+            "collects": parse_count(meta.get("收藏")),
+            "comments": parse_count(meta.get("评论")),
+            "paras": paras,
+        }
+        if fn not in man:
+            man.append(fn)
+        added += 1
+
+    state["account"] = name or "未命名"
+    atomic_write(state_path, json.dumps(state, ensure_ascii=False, indent=1))
+    atomic_write(man_path, json.dumps(man, ensure_ascii=False, indent=1))
+    log(f"接管完成：新增 {added} 条，跳过 {skipped} 条，state 共 {len(vids)} 条")
+    log("下一步跑 build 会按点赞统一重排编号；旧的同名文件会被安全替换。")
+    return 0
+
+
 # ---------------------------------------------------------------- 主流程
 async def run_build(args, ck, ck_path):
     ws = os.path.abspath(args.out)
@@ -653,6 +758,13 @@ async def run_build(args, ck, ck_path):
     state_path = os.path.join(ws, "_state", "state.json")
     state = load_state(state_path)
     vids = state.setdefault("videos", {})
+
+    stale = [f for f in os.listdir(os.path.join(ws, "01-原文文案")) if f.endswith(".md")]
+    if stale and not vids:
+        raise SystemExit(
+            f"{ws}\\01-原文文案 里已有 {len(stale)} 个 md，但 _state/state.json 是空的。\n"
+            f"这像是旧版知识库；直接 build 会重抓全部并产生重复编号。\n"
+            f"先接管：python douyin_kb.py adopt --out \"{ws}\"，然后再 build。")
 
     kind, val = resolve_target(args.url)
 
@@ -928,6 +1040,10 @@ def main():
     b.add_argument("--refresh-cookie", action="store_true", help="强制重新取 cookie")
     b.add_argument("--cookie", help="指定 cookie.json 路径")
     b.add_argument("--log-file", help="同时把输出追加写进这个日志文件")
+    a = sub.add_parser("adopt", help="接管旧版知识库（已有 md 但没有 state）")
+    a.add_argument("--out", required=True, help="旧知识库目录")
+    a.add_argument("--account", help="账号名（默认从 md 头读）")
+    a.add_argument("--log-file", help="同时把输出追加写进这个日志文件")
     c = sub.add_parser("cookie", help="取/刷新 cookie")
     c.add_argument("--refresh", action="store_true")
     c.add_argument("--cookie", help="指定 cookie.json 路径")
@@ -952,6 +1068,9 @@ def main():
             raise SystemExit("取 cookie 失败：没有可用的浏览器")
         log(f"{len(ck)} 条 cookie，登录态: {'有 sessionid' if ck.get('sessionid') else '无（无法翻页）'}")
         return
+
+    if args.cmd == "adopt":
+        raise SystemExit(adopt(args.out, args.account))
 
     ck = get_cookie(args.refresh_cookie, ck_path)
     if not ck:

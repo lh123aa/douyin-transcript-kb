@@ -91,6 +91,16 @@ python scripts/douyin_kb.py build --url "https://www.douyin.com/user/MS4wLjABAAA
 
 输出账号昵称、线上作品数、待抓条数与标题预览。**条数明显偏少（≈20）就是 cookie 没登录态。**
 
+**2.5 旧版知识库先接管**（目标目录已有 `01-原文文案/*.md` 但没有 `_state/state.json` 时）
+
+```bash
+python scripts/douyin_kb.py adopt --out ./知识库
+```
+
+它会读 md 头里的视频ID/标题/点赞/时长，把正文接进 state，并登记 manifest；
+之后的 build 只补新视频，编号按点赞统一重排。只保留「## 全文」，自己加的章节不会带进来。
+没接管就直接 build 会被拒绝（防止重复编号）。
+
 **3. 正式采集**
 
 ```bash
