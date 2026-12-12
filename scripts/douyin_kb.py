@@ -198,22 +198,41 @@ class Client:
                                                            "Referer": "https://www.douyin.com/"})
 
     async def get(self, url, params, retries=3):
+        self.last_status, self.last_body = None, ""
         for attempt in range(retries):
             try:
                 s = await self.signer.sign(RequestSpec.get(url, params, {"User-Agent": UA}),
                                            self.fp, self.sess)
                 r = await self.http.get(f"{url}?{s.query}", headers={"Cookie": self.ck})
+                self.last_status = r.status_code
+                self.last_body = (r.text or "")[:300]
                 if r.status_code == 200 and r.text.strip():
                     j = r.json()
                     if j.get("aweme_list") or j.get("aweme_detail"):
                         return j
-            except Exception:
-                pass
+            except Exception as e:
+                self.last_body = f"{type(e).__name__}: {e}"[:300]
             await asyncio.sleep(2 * (attempt + 1))
         return None
 
     async def close(self):
         await self.http.aclose()
+
+
+def explain_block(cli, body=""):
+    """把“接口返回空”翻译成能直接照做的处置建议。"""
+    st = getattr(cli, "last_status", None)
+    body = body or getattr(cli, "last_body", "") or ""
+    if st == 403 or "ArgusSecurityPlugin" in body or "Blocked" in body:
+        return ("被风控拦截(403)：要么 a_bogus 签名失效（需更新 vendor/dtk），"
+                "要么 cookie 与设备指纹不匹配（换回原来那台机器的 cookie 再试）")
+    if st == 200 and not body.strip():
+        return "接口返回空包：cookie 已过期或没有登录态 → 重新登录抖音后跑 cookie --refresh"
+    if st in (401, 403) or "login" in body.lower():
+        return "登录态失效：重新登录抖音后跑 cookie --refresh"
+    if st is None:
+        return f"请求全部失败（网络/DNS/代理）：{body[:120]}"
+    return f"接口异常 HTTP {st}：{body[:160]}"
 
 
 async def fetch_all(cli, sec_uid, cap=2000):
@@ -223,7 +242,7 @@ async def fetch_all(cli, sec_uid, cap=2000):
         j = await cli.get(EP.USER_POST, author_posts_params(sec_user_id=sec_uid, cursor=cursor, count=20))
         if not j:
             if page == 0:
-                return None, "接口返回空（cookie 失效或被拦截）"
+                return None, explain_block(cli)
             log(f"  第{page+1}页无数据，停止翻页")
             break
         batch = [slim(x) for x in (j.get("aweme_list") or [])]
@@ -448,7 +467,7 @@ async def run_build(args, ck):
     items, err = await fetch_all(cli, sec_uid)
     if items is None:
         await cli.close()
-        raise SystemExit(f"采集失败：{err}。多半是 cookie 没有登录态（缺 sessionid）——用 CloakBrowser 登录抖音后重跑，或加 --refresh-cookie。")
+        raise SystemExit(f"采集失败：{err}")
     name = args.account or await account_name(cli, sec_uid)
     await cli.close()
     state["account"] = name
@@ -471,12 +490,12 @@ async def run_build(args, ck):
         n, chars = render(ws, name, state)
         json.dump(state, open(state_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         log(f"[dry-run] 知识库现有 {n} 条 / {chars} 字 → 00-视频清单.md")
-        return
+        return 0
 
     if not todo:
         n, chars = render(ws, name, state)
         log(f"没有新作品。知识库 {n} 条 / {chars} 字")
-        return
+        return 0
 
     model_dir = os.environ.get("DOUYIN_KB_MODEL_DIR") or os.path.join(HOME, ".douyin-kb", "models")
     model, cc = load_asr(args.model, model_dir)
@@ -518,6 +537,112 @@ async def run_build(args, ck):
         for aid, t, e in fail:
             log(f"  {aid}  {t}  {e}")
 
+    # 给定时任务/人留一份可查的运行结果，失败就落到 _state/last_run.json 并在退出码上体现
+    status = {
+        "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "account": name,
+        "sec_uid": state.get("sec_uid"),
+        "online_total": len(items),
+        "done_this_run": ok,
+        "failed": [{"aweme_id": a, "title": t, "error": e} for a, t, e in fail],
+        "kb_total": n,
+        "kb_chars": chars,
+        "ok": not fail,
+    }
+    os.makedirs(os.path.join(ws, "_state"), exist_ok=True)
+    with open(os.path.join(ws, "_state", "last_run.json"), "w", encoding="utf-8") as f:
+        json.dump(status, f, ensure_ascii=False, indent=1)
+    if fail:
+        log("")
+        log("!!!! 需要人工处理 !!!!")
+        log(f"   {len(fail)} 条失败，明细见 {os.path.join(ws, '_state', 'last_run.json')}")
+        log("   常见原因：直链过期（重跑即可）、无音轨、网络中断")
+    return 2 if fail else 0
+
+
+def doctor(args, ck_path):
+    """开跑前自检：依赖、ffmpeg、模型、cookie、磁盘、接口连通性。"""
+    bad = 0
+
+    def ok(msg):
+        log(f"  ✅ {msg}")
+
+    def warn(msg):
+        log(f"  ⚠  {msg}")
+
+    def err(msg):
+        nonlocal bad
+        bad += 1
+        log(f"  ❌ {msg}")
+
+    log("【1/5】Python 依赖")
+    for mod in ("httpx", "pydantic", "structlog", "numpy", "faster_whisper", "opencc"):
+        try:
+            __import__(mod)
+            ok(mod)
+        except Exception as e:
+            err(f"{mod} 缺失：{e} → pip install -r scripts/requirements.txt")
+
+    log("【2/5】ffmpeg")
+    try:
+        ok(find_ffmpeg())
+    except Exception as e:
+        err(str(e))
+
+    log("【3/5】转写模型")
+    model_dir = os.environ.get("DOUYIN_KB_MODEL_DIR") or os.path.join(HOME, ".douyin-kb", "models")
+    want = f"models--Systran--faster-whisper-{args.model}"
+    if os.path.isdir(os.path.join(model_dir, want)):
+        ok(f"{args.model} 已缓存（{model_dir}）")
+    else:
+        warn(f"{args.model} 未缓存，首次运行会下载约 500MB → {model_dir}")
+
+    log("【4/5】cookie")
+    ck = load_cookie(ck_path)
+    if not ck:
+        err(f"没有 cookie 文件：{ck_path} → 先跑 cookie --refresh")
+    elif ck.get("sessionid"):
+        ok(f"{len(ck)} 条，有 sessionid（可全量翻页）")
+    else:
+        err(f"{len(ck)} 条，无 sessionid → 只能取最新 1 页，去浏览器登录抖音后 cookie --refresh")
+
+    log("【5/5】接口连通性")
+    if args.url:
+        try:
+            kind, val = resolve_target(args.url)
+            _cli = Client(ck)
+
+            async def probe():
+                if kind == "video":
+                    d = await _cli.get(EP.POST_DETAIL, content_detail_params(aweme_id=val))
+                    au = ((d or {}).get("aweme_detail") or {}).get("author") or {}
+                    sec = au.get("sec_uid")
+                    log(f"     视频 {val} → 作者 {au.get('nickname') or '?'}")
+                else:
+                    sec = val
+                if not sec:
+                    await _cli.close()
+                    return None, "拿不到 sec_uid"
+                r, e = await fetch_all(_cli, sec)
+                await _cli.close()
+                return r, e
+
+            items, e = asyncio.run(probe())
+            if items is None:
+                err(f"接口不通：{e}")
+            elif len(items) <= 21:
+                warn(f"只拿到 {len(items)} 条（≈1 页），翻页没通 → 多半是 cookie 没登录态")
+            else:
+                ok(f"{len(items)} 条作品，翻页正常")
+        except SystemExit as e:
+            err(str(e))
+    else:
+        warn("没给 --url，跳过接口连通性检查（加 --url 可实测）")
+
+    log("")
+    log("结论：" + ("全部通过，可以开跑" if bad == 0 else f"{bad} 项需要先处理"))
+    return 0 if bad == 0 else 1
+
 
 def main():
     ap = argparse.ArgumentParser(description="抖音博主视频文案 → 本地知识库")
@@ -535,9 +660,16 @@ def main():
     c = sub.add_parser("cookie", help="取/刷新 cookie")
     c.add_argument("--refresh", action="store_true")
     c.add_argument("--cookie", help="指定 cookie.json 路径")
+    d = sub.add_parser("doctor", help="开跑前自检（依赖/ffmpeg/模型/cookie/接口）")
+    d.add_argument("--url", help="给一个主页或视频链接，顺便实测接口能否翻页")
+    d.add_argument("--model", default="small", help="要检查的模型名")
+    d.add_argument("--cookie", help="指定 cookie.json 路径")
     args = ap.parse_args()
 
-    ck_path = os.path.abspath(args.cookie) if args.cookie else COOKIE_FILE
+    ck_path = os.path.abspath(args.cookie) if getattr(args, "cookie", None) else COOKIE_FILE
+
+    if args.cmd == "doctor":
+        raise SystemExit(doctor(args, ck_path))
 
     if args.cmd == "cookie":
         ck = get_cookie(True, ck_path)
@@ -549,7 +681,7 @@ def main():
     ck = get_cookie(args.refresh_cookie, ck_path)
     if not ck:
         raise SystemExit("拿不到 cookie。请先在有登录态浏览器的机器上跑，或用 --cookie 指定 cookie.json。")
-    asyncio.run(run_build(args, ck))
+    raise SystemExit(asyncio.run(run_build(args, ck)))
 
 
 if __name__ == "__main__":

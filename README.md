@@ -51,6 +51,9 @@ ffmpeg -version        # 需要 ffmpeg 抽音轨，不在 PATH 时用 DOUYIN_KB_
 ## 用法
 
 ```bash
+# 0. 开跑前自检（依赖 / ffmpeg / 模型 / cookie / 接口）
+python scripts/douyin_kb.py doctor --url "..."
+
 # 先看清单，确认账号对不对、条数是否正常
 python scripts/douyin_kb.py build --url "..." --out ./知识库 --dry-run
 
@@ -60,6 +63,10 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --limit 2
 # 全量
 python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
 ```
+
+`doctor` 全绿再开跑。cookie 没登录态时它会直接标红，不会让你白跑一页。
+
+有失败条目时退出码为 2，运行结果落在 `_state/last_run.json`，方便定时任务判读。
 
 `--url` 支持主页链接、`v.douyin.com` 短链、整段分享口令。也接受直接的 `MS4wLjABAAAA...`。
 

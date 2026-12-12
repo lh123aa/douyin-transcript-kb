@@ -30,6 +30,14 @@ ffmpeg 不在 PATH 里时用环境变量指全路径：`DOUYIN_KB_FFMPEG=D:\ffmp
 
 `playwright` 只在自动取 cookie 时需要；已有 `cookie.json` 可以不装。
 
+**开跑前先自检**（依赖 / ffmpeg / 模型 / cookie / 接口五关，一次看全）：
+
+```bash
+python scripts/douyin_kb.py doctor --url "https://www.douyin.com/user/MS4w..."
+```
+
+全 ✅ 才开跑。出现 ❌ 就按提示处理，别硬跑——cookie 失效时它会白跑一页。
+
 ## 步骤
 
 **1. 拿到登录态 cookie（决定能抓多少）**
@@ -93,16 +101,20 @@ head -30 "知识库/01-原文文案/01-xxx.md"
 │   └── 01-标题.md          # NN = 点赞排名，YAML 头 + 分段正文
 ├── _state/state.json       # 采集状态，增量/续传靠它
 ├── _state/manifest.json    # 本次写入的文件名，重排编号时只删自己写过的
+├── _state/last_run.json    # 最近一次运行结果（成功/失败/失败明细），给定时任务查
 └── _cache/audio/           # 临时 mp4，转写完即删
 ```
 
 清单与文案编号**按点赞重排**，每次 build 都会整体重排，所以编号会变，标题和视频ID不会。
+
+图文作品跳过（只做视频）。有失败条目时进程退出码为 **2**，定时任务据此判断是否需要人管。
 
 ## 常见失败处置
 
 | 现象 | 原因 | 处置 |
 |---|---|---|
 | 线上作品 ≈20 条，翻页只有一页 | cookie 无 `sessionid` | 登录抖音后 `cookie --refresh` |
+| `被风控拦截(403)` | 签名失效 **或** cookie 和设备指纹不匹配 | 先换回原机器 cookie；仍 403 才是签名问题，更新 `vendor/dtk` |
 | `cookie 失效或接口拦截` | 签名/风控/cookie 过期 | 重跑 `cookie --refresh`；仍失败换 IP |
 | 视频下载失败 | 直链有时效 | 重跑一次，直链会重新签发 |
 | 转写为空 | 纯音乐/无口播/音轨异常 | 该条记 error，人工补或跳过 |
@@ -122,9 +134,16 @@ head -30 "知识库/01-原文文案/01-xxx.md"
 Windows 用计划任务调同一条命令。**注意 cookie 会过期**，失效后日志里会出现
 "线上作品 21 条" 这类异常，需要重新登录刷新 cookie。
 
+定时任务建议先 doctor 再 build，退出码非 0 就说明要人看：
+
+```bash
+python scripts/douyin_kb.py doctor --url "..." || exit 1
+python scripts/douyin_kb.py build --url "..." --out /path/to/知识库
+```
+
 ## 实现要点（改代码前先读）
 
-- `scripts/douyin_kb.py`：单文件入口，`build` / `cookie` 两个子命令
+- `scripts/douyin_kb.py`：单文件入口，`build` / `cookie` / `doctor` 三个子命令
 - `vendor/dtk/`：抖音 a_bogus 签名器（来自 Evil0ctal/Douyin_TikTok_Download_API v5.2.0，
   Apache-2.0，只保留 signing/core/platforms 子包），**不要手写签名，极易被风控**
 - 列表接口 `aweme/v1/web/aweme/post/` 靠 `max_cursor` + `has_more` 翻页
