@@ -72,7 +72,22 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
 
 `--only <视频ID>` 可以单独重跑指定作品（逗号分隔多条），`--model tiny/base/small/medium` 换转写精度。
 
+**提速**：`--beam 1` 批量模式比默认 `--beam 5` 快，但有质量代价（实测见下表），
+补历史可以先用它出草稿，正式入库仍用 5；1.1.0 起会自动剥掉 beam1 常见的段首 `- ` 伪项目符号。
+
+**留日志**：`--log-file run.log` 把同一份输出追加进文件，定时任务不用再靠 shell 重定向。
+
 已完成的条目记录在 `_state/state.json`，重跑只补新增，天然支持增量与断点续传。
+
+## 开发与测试
+
+```bash
+python -m unittest discover -s tests -v     # 23 个用例，不联网、不加载模型，约 0.2 秒
+python scripts/douyin_kb.py --version
+```
+
+测试覆盖：链接解析、文件名去重、标点规整、分段、时长兼容（`14:21`/毫秒/秒）、
+state 迁移、落盘幂等（内容没变就不重写、mtime 不动）、同名标题不互相覆盖、旧文件在写成功后清理。
 
 ## 定时追更
 
@@ -82,14 +97,18 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
   --url "https://www.douyin.com/user/MS4w..." --out /path/to/知识库 >> /tmp/douyin_kb.log 2>&1
 ```
 
-## 性能参考（8 核 CPU，faster-whisper small int8）
+## 性能参考（faster-whisper small int8）
 
 | 环节 | 实测 |
 |---|---|
 | 46 条作品元数据（3 页翻页） | 15 秒 |
 | 单条详情接口 | 2.6 秒 |
 | 视频下载 | 约 20 MB/s |
-| 转写 | 约 3.5x 实时（419 秒音频 → 118 秒）；4 核 Windows 约 0.5x |
+| 转写（8 核，beam 5） | 约 3.5x 实时（419 秒音频 → 118 秒） |
+| 转写（4 核 Windows，beam 5） | 0.7~1.2x 实时（268 秒 → 356 秒） |
+| 转写（4 核 Windows，beam 1） | 1.2~1.4x 实时（268 秒 → 195~228 秒），错字略增 |
+
+8.78 小时音频全量：本机（beam 5）约 7~12 小时，云主机约 2~2.5 小时。
 
 ## 已知限制
 
@@ -109,6 +128,22 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
 │   └── requirements.txt
 └── vendor/dtk/                 # a_bogus 签名器（Apache-2.0，见 NOTICE.md）
 ```
+
+## 变更记录
+
+**1.1.0**
+
+- 落盘：只重写内容有变化的文件（mtime 不动），全部写成功后才删旧文件，不再有"目录被清空"的窗口
+- 同名标题不再互相覆盖，撞名自动补视频 ID 尾号
+- 下载用 `Content-Length` 校验，残片判失败而不是写出半截文案
+- 401/403 不再重试（省 12 秒且不加重风控），429 才拉长退避
+- 新增 `--beam`（5 质量 / 1 快）、`--log-file`、`--version`
+- `doctor` 改用 `has_more` + 第二页实际条数判断翻页，小账号不再误报；模型检查看真实模型文件
+- state 加 `schema` 版本，老数据三种时长写法自动迁移
+- 新增 24 个单元测试；启动时清理上次残留的 `.part/.tmp`
+- 自动剥掉 whisper 段首 `- ` 伪项目符号
+
+**1.0.0**：首个可用版本（build / cookie / doctor，46 条账号实测）
 
 ## 致谢
 

@@ -13,6 +13,9 @@
 import argparse, datetime, json, os, re, subprocess, sys, time
 import asyncio
 
+__version__ = "1.1.0"
+STATE_SCHEMA = 2
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "vendor"))
 
@@ -39,8 +42,24 @@ CDP_ENDPOINT = "http://127.0.0.1:9333"
 ASR_PROMPT = "以下是普通话口播，可能涉及跨境电商、独立站、AI、RPA、供应链、选品。"
 
 
+_LOG_FP = None
+
+
+def set_log_file(path):
+    """可选：把同样的输出追加写进日志文件（定时任务排查用）。"""
+    global _LOG_FP
+    if not path:
+        return
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    _LOG_FP = open(path, "a", encoding="utf-8")
+
+
 def log(*a):
-    print(*a, flush=True)
+    line = " ".join(str(x) for x in a)
+    print(line, flush=True)
+    if _LOG_FP:
+        _LOG_FP.write(line + "\n")
+        _LOG_FP.flush()
 
 
 # ---------------------------------------------------------------- 链接解析
@@ -210,6 +229,12 @@ class Client:
                     j = r.json()
                     if j.get("aweme_list") or j.get("aweme_detail"):
                         return j
+                elif r.status_code in (401, 403):
+                    # 风控/登录态失效：重试只会多挨三次 403，直接交给 explain_block
+                    return None
+                elif r.status_code == 429:
+                    await asyncio.sleep(10 * (attempt + 1))   # 限流：拉长退避
+                    continue
             except Exception as e:
                 self.last_body = f"{type(e).__name__}: {e}"[:300]
             await asyncio.sleep(2 * (attempt + 1))
@@ -236,16 +261,22 @@ def explain_block(cli, body=""):
 
 
 async def fetch_all(cli, sec_uid, cap=2000):
-    """全量翻页。翻页能力取决于 cookie 是否有登录态（sessionid）。"""
-    out, cursor, page, seen = [], "0", 0, set()
+    """全量翻页。翻页能力取决于 cookie 是否有登录态（sessionid）。
+
+    返回 (作品列表, 错误说明, 作者昵称)；首包顺带取作者名，省一次请求。
+    """
+    out, cursor, page, seen, author = [], "0", 0, set(), None
     while True:
         j = await cli.get(EP.USER_POST, author_posts_params(sec_user_id=sec_uid, cursor=cursor, count=20))
         if not j:
             if page == 0:
-                return None, explain_block(cli)
+                return None, explain_block(cli), None
             log(f"  第{page+1}页无数据，停止翻页")
             break
-        batch = [slim(x) for x in (j.get("aweme_list") or [])]
+        raw = j.get("aweme_list") or []
+        if author is None and raw:
+            author = (raw[0].get("author") or {}).get("nickname") or None
+        batch = [slim(x) for x in raw]
         page += 1
         new = [b for b in batch if b["aweme_id"] not in seen]
         for b in new:
@@ -258,20 +289,15 @@ async def fetch_all(cli, sec_uid, cap=2000):
             break
         cursor = nxt
         await asyncio.sleep(1.2)
-    return out, None
-
-
-async def account_name(cli, sec_uid):
-    j = await cli.get(EP.USER_POST, author_posts_params(sec_user_id=sec_uid, cursor="0", count=20))
-    try:
-        return (j["aweme_list"][0].get("author") or {}).get("nickname") or sec_uid[-8:]
-    except Exception:
-        return sec_uid[-8:]
+    return out, None, author
 
 
 # ---------------------------------------------------------------- 下载 + 转写
 def download(url, dst):
-    """纯 httpx 流式下载，不依赖系统 curl（PATH 里没有 curl 的环境也能跑）。"""
+    """纯 httpx 流式下载，不依赖系统 curl（PATH 里没有 curl 的环境也能跑）。
+
+    用 Content-Length 校验完整性，避免把被截断的残片当成功。
+    """
     if os.path.exists(dst) and os.path.getsize(dst) > 1024 * 100:
         return True
     if not url:
@@ -282,9 +308,15 @@ def download(url, dst):
                           headers={"User-Agent": UA, "Referer": "https://www.douyin.com/"}) as c:
             with c.stream("GET", url) as r:
                 r.raise_for_status()
+                expected = int(r.headers.get("content-length") or 0)
+                got = 0
                 with open(tmp, "wb") as f:
                     for chunk in r.iter_bytes(1024 * 256):
                         f.write(chunk)
+                        got += len(chunk)
+        size = os.path.getsize(tmp)
+        if expected and size != expected:
+            raise RuntimeError(f"下载不完整：{size}/{expected} 字节")
         os.replace(tmp, dst)
     except Exception as e:
         log(f"  下载异常：{e}")
@@ -327,14 +359,15 @@ def load_asr(model_size, download_root):
     return model, opencc.OpenCC("t2s")
 
 
-def transcribe(path, model):
+def transcribe(path, model, beam=5):
+    """beam=5 质量优先；beam=1 批量时约快一倍，个别字词会有差异。"""
     import numpy as np
     pcm = subprocess.run([find_ffmpeg(), "-v", "error", "-i", path, "-f", "s16le",
                           "-ac", "1", "-ar", "16000", "-"], capture_output=True, check=True).stdout
     if not pcm:
         return []
     audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-    segs, _ = model.transcribe(audio, language="zh", vad_filter=True, beam_size=5,
+    segs, _ = model.transcribe(audio, language="zh", vad_filter=True, beam_size=beam,
                                initial_prompt=ASR_PROMPT)
     return [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()} for s in segs]
 
@@ -349,13 +382,19 @@ def normalize(t):
     return t
 
 
+BULLET_RE = re.compile(r"^[\-–—•·]\s*")
+
+
 def paragraphs(rows, cc, gap=1.2, maxlen=220):
-    """按停顿和长度切自然段，避免整篇一坨。"""
+    """按停顿和长度切自然段，避免整篇一坨。
+
+    whisper 偶尔会在段首吐 "- " 之类的项目符号（beam=1 时更常见），这里统一剥掉。
+    """
     out, buf, n, last = [], [], 0, 0.0
     for r in rows:
         if buf and (r["start"] - last > gap or n >= maxlen):
             out.append("".join(buf)); buf, n = [], 0
-        t = normalize(cc.convert(r["text"]))
+        t = BULLET_RE.sub("", normalize(cc.convert(r["text"]))).strip()
         buf.append(t); n += len(t); last = r["end"]
     if buf:
         out.append("".join(buf))
@@ -393,28 +432,66 @@ def build_md(p, account):
 
 
 # ---------------------------------------------------------------- 渲染知识库
+def atomic_write(path, text):
+    """先写 .tmp 再替换，单个文件不会出现半截内容。"""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def unique_name(base, used, aid=""):
+    """同名标题不互相覆盖：撞名时补视频ID尾号，再撞就加序号。"""
+    if base not in used:
+        used.add(base)
+        return base
+    stem = base[:-3]
+    tail = f"-{aid[-6:]}" if aid else ""
+    name = f"{stem}{tail or '-2'}.md"
+    n = 2
+    while name in used:
+        name = f"{stem}{tail}-{n}.md" if tail else f"{stem}-{n}.md"
+        n += 1
+    used.add(name)
+    return name
+
+
 def render(ws, account, state):
+    """把 state 渲染成知识库。
+
+    1.1.0 起：只写内容有变化的文件（其余保留原 mtime）；全部写成功后才删旧文件，
+    中途崩了也不会出现目录被清空的窗口。
+    """
     md_dir = os.path.join(ws, "01-原文文案")
     os.makedirs(md_dir, exist_ok=True)
     man_path = os.path.join(ws, "_state", "manifest.json")
+    os.makedirs(os.path.dirname(man_path), exist_ok=True)
     old = []
     if os.path.exists(man_path):
         try:
             old = json.load(open(man_path, encoding="utf-8"))
         except Exception:
             old = []
-    for fn in old:  # 只删自己写过的文件，不动用户手工加的内容
-        fp = os.path.join(md_dir, fn)
-        if os.path.exists(fp):
-            os.remove(fp)
+    if not isinstance(old, list):
+        old = []
 
     done = [v for v in state["videos"].values() if v.get("paras")]
     done.sort(key=lambda v: (-(v.get("likes") or 0), -(v.get("create_time") or 0)))
-    written, rows = [], []
+    used, written, rows = set(), [], []
     for i, v in enumerate(done, 1):
-        fn = f"{i:02d}-{safe(title_of(v))}.md"
-        with open(os.path.join(md_dir, fn), "w", encoding="utf-8") as f:
-            f.write(build_md(v, account))
+        base = f"{i:02d}-{safe(title_of(v))}.md"
+        fn = unique_name(base, used, v.get("aweme_id") or "")
+        content = build_md(v, account)
+        path = os.path.join(md_dir, fn)
+        same = False
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    same = f.read() == content
+            except Exception:
+                same = False
+        if not same:
+            atomic_write(path, content)
         written.append(fn)
         v["file"] = fn
         ymd = datetime.datetime.fromtimestamp(v["create_time"]).strftime("%Y-%m-%d") if v.get("create_time") else ""
@@ -427,14 +504,82 @@ def render(ws, account, state):
            f"- 入库条数: {len(done)} 条（失败/跳过的见 _state/state.json）",
            f"- 累计字数: {total_chars} 字",
            f"- 更新日期: {datetime.date.today()}",
-           "- 编号规则: 按点赞数从高到低",
+           "- 编号规则: 按点赞数从高到低（新视频插队会整体顺延，视频ID 不变）",
            "",
            "| 编号 | 标题 | 点赞 | 收藏 | 评论 | 时长 | 发布 | 视频ID |",
            "|---|---|---|---|---|---|---|---|"] + rows
-    with open(os.path.join(ws, "00-视频清单.md"), "w", encoding="utf-8") as f:
-        f.write("\n".join(idx) + "\n")
-    json.dump(written, open(man_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    atomic_write(os.path.join(ws, "00-视频清单.md"), "\n".join(idx) + "\n")
+
+    # 新文件都落好了，再清理已经不在清单里的旧文件
+    for fn in old:
+        if fn in used:
+            continue
+        fp = os.path.join(md_dir, fn)
+        try:
+            if os.path.exists(fp):
+                os.remove(fp)
+        except OSError:
+            pass
+    atomic_write(man_path, json.dumps(written, ensure_ascii=False, indent=1))
     return len(done), total_chars
+
+
+# ---------------------------------------------------------------- 状态文件
+def _duration_seconds(v):
+    """兼容老状态里的三种写法：14:21 / 728084(毫秒) / 861(秒)。"""
+    d = v.get("duration")
+    if isinstance(d, bool) or d in (None, ""):
+        return 0
+    if isinstance(d, (int, float)):
+        return int(d / 1000) if d > 10000 else int(d)
+    if isinstance(d, str):
+        if ":" in d:
+            try:
+                m, s = d.split(":")[:2]
+                return int(m) * 60 + int(s)
+            except Exception:
+                return 0
+        if d.isdigit():
+            n = int(d)
+            return int(n / 1000) if n > 10000 else n
+    return 0
+
+
+def load_state(path):
+    """读 state.json 并做轻量迁移：统一成 duration_ms，写入 schema 版本。"""
+    st = {"videos": {}}
+    if os.path.exists(path):
+        try:
+            st = json.load(open(path, encoding="utf-8"))
+        except Exception:
+            st = {"videos": {}}
+    vids = st.setdefault("videos", {})
+    for v in vids.values():
+        if not v.get("duration_ms"):
+            sec = _duration_seconds(v)
+            if sec:
+                v["duration_ms"] = sec * 1000
+    st["schema"] = STATE_SCHEMA
+    return st
+
+
+def cleanup_leftovers(ws, max_age=3600):
+    """清掉上次被强杀留下的 .part/.tmp（超过 1 小时才算残留，不干扰并发任务）。"""
+    now = time.time()
+    for d in ("01-原文文案", "_cache/audio", "_state"):
+        full = os.path.join(ws, d)
+        if not os.path.isdir(full):
+            continue
+        for fn in os.listdir(full):
+            if not fn.endswith((".part", ".tmp")):
+                continue
+            fp = os.path.join(full, fn)
+            try:
+                if now - os.path.getmtime(fp) > max_age:
+                    os.remove(fp)
+                    log(f"  清理残留 {d}/{fn}")
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------- 主流程
@@ -442,8 +587,9 @@ async def run_build(args, ck):
     ws = os.path.abspath(args.out)
     for d in ("01-原文文案", "_cache/audio", "_state"):
         os.makedirs(os.path.join(ws, d), exist_ok=True)
+    cleanup_leftovers(ws)
     state_path = os.path.join(ws, "_state", "state.json")
-    state = json.load(open(state_path, encoding="utf-8")) if os.path.exists(state_path) else {"videos": {}}
+    state = load_state(state_path)
     vids = state.setdefault("videos", {})
 
     kind, val = resolve_target(args.url)
@@ -464,11 +610,11 @@ async def run_build(args, ck):
     state["sec_uid"] = sec_uid
     log(f"sec_user_id: {sec_uid}")
 
-    items, err = await fetch_all(cli, sec_uid)
+    items, err, author = await fetch_all(cli, sec_uid)
     if items is None:
         await cli.close()
         raise SystemExit(f"采集失败：{err}")
-    name = args.account or await account_name(cli, sec_uid)
+    name = args.account or author or sec_uid[-8:]
     await cli.close()
     state["account"] = name
 
@@ -488,7 +634,7 @@ async def run_build(args, ck):
         for x in todo[:80]:
             log(f"  待抓 {x['aweme_id']}  {x['likes']}赞  {title_of(x)[:36]}")
         n, chars = render(ws, name, state)
-        json.dump(state, open(state_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        atomic_write(state_path, json.dumps(state, ensure_ascii=False, indent=1))
         log(f"[dry-run] 知识库现有 {n} 条 / {chars} 字 → 00-视频清单.md")
         return 0
 
@@ -504,24 +650,26 @@ async def run_build(args, ck):
         aid = x["aweme_id"]
         t0 = time.time()
         mp4 = os.path.join(ws, "_cache", "audio", f"{aid}.mp4")
+        done_ok = False
         try:
             if not download(x["play_url"], mp4):
                 raise RuntimeError("视频下载失败（直链过期，重跑一次即可）")
-            rows = transcribe(mp4, model)
+            rows = transcribe(mp4, model, args.beam)
             if not rows:
                 raise RuntimeError("没有音轨或识别为空")
             paras = paragraphs(rows, cc)
             vids[aid] = {**x, "paras": paras}
             ok += 1
+            done_ok = True
             log(f"[{i}/{len(todo)}] ✓ {title_of(x)[:28]}  段落{len(paras)} 字数{sum(len(p) for p in paras)}  "
                 f"耗时{time.time()-t0:.0f}s")
         except Exception as e:
             fail.append((aid, title_of(x)[:30], str(e)))
             vids.setdefault(aid, {**x, "error": str(e)})
             log(f"[{i}/{len(todo)}] ✗ {title_of(x)[:28]}  {e}")
-        json.dump(state, open(state_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        if ok:
-            render(ws, name, state)  # 每条完成即落盘，中断也不丢已转写的内容
+        atomic_write(state_path, json.dumps(state, ensure_ascii=False, indent=1))
+        if done_ok:
+            render(ws, name, state)  # 单条完成即落盘，中断也不丢已转写的内容
         try:
             os.remove(mp4)
         except OSError:
@@ -560,6 +708,37 @@ async def run_build(args, ck):
     return 2 if fail else 0
 
 
+async def probe_pages(cli, sec_uid):
+    """自检专用：看第一页的 has_more 和 cursor 能不能推进，不靠条数猜。"""
+    j = await cli.get(EP.USER_POST, author_posts_params(sec_user_id=sec_uid, cursor="0", count=20))
+    if not j:
+        return None, explain_block(cli)
+    raw = j.get("aweme_list") or []
+    meta = {"page1": len(raw), "has_more": bool(j.get("has_more")), "page2": 0,
+            "author": (raw[0].get("author") or {}).get("nickname") if raw else None}
+    if not meta["has_more"]:
+        return meta, None
+    nxt = str(j.get("max_cursor") or "0")
+    j2 = await cli.get(EP.USER_POST, author_posts_params(sec_user_id=sec_uid, cursor=nxt, count=20))
+    meta["page2"] = len((j2 or {}).get("aweme_list") or [])
+    if not meta["page2"]:
+        return None, "第一页 has_more=true，第二页却空 → cookie 没有登录态或已过期"
+    return meta, None
+
+
+def _model_ready(d):
+    """目录存在 ≠ 模型完整：至少要看得到一个像样的 .bin，避免半下载的模型跑到一半才炸。"""
+    for root, _, files in os.walk(d):
+        for f in files:
+            if f.endswith(".bin"):
+                try:
+                    if os.path.getsize(os.path.join(root, f)) > 10 * 1024 * 1024:
+                        return True
+                except OSError:
+                    pass
+    return False
+
+
 def doctor(args, ck_path):
     """开跑前自检：依赖、ffmpeg、模型、cookie、磁盘、接口连通性。"""
     bad = 0
@@ -591,9 +770,11 @@ def doctor(args, ck_path):
 
     log("【3/5】转写模型")
     model_dir = os.environ.get("DOUYIN_KB_MODEL_DIR") or os.path.join(HOME, ".douyin-kb", "models")
-    want = f"models--Systran--faster-whisper-{args.model}"
-    if os.path.isdir(os.path.join(model_dir, want)):
+    want = os.path.join(model_dir, f"models--Systran--faster-whisper-{args.model}")
+    if os.path.isdir(want) and _model_ready(want):
         ok(f"{args.model} 已缓存（{model_dir}）")
+    elif os.path.isdir(want):
+        err(f"{args.model} 目录存在但没有完整模型文件（像是下了一半）→ 删掉 {want} 重新跑一次")
     else:
         warn(f"{args.model} 未缓存，首次运行会下载约 500MB → {model_dir}")
 
@@ -623,17 +804,17 @@ def doctor(args, ck_path):
                 if not sec:
                     await _cli.close()
                     return None, "拿不到 sec_uid"
-                r, e = await fetch_all(_cli, sec)
+                r, e = await probe_pages(_cli, sec)
                 await _cli.close()
                 return r, e
 
-            items, e = asyncio.run(probe())
-            if items is None:
+            meta, e = asyncio.run(probe())
+            if meta is None:
                 err(f"接口不通：{e}")
-            elif len(items) <= 21:
-                warn(f"只拿到 {len(items)} 条（≈1 页），翻页没通 → 多半是 cookie 没登录态")
+            elif meta.get("page2"):
+                ok(f"{meta.get('author') or '账号'}：第1页 {meta['page1']} 条 / 第2页 {meta['page2']} 条，翻页正常")
             else:
-                ok(f"{len(items)} 条作品，翻页正常")
+                ok(f"{meta.get('author') or '账号'}：{meta['page1']} 条作品，has_more=false（账号到底，翻页能力未验证）")
         except SystemExit as e:
             err(str(e))
     else:
@@ -646,6 +827,7 @@ def doctor(args, ck_path):
 
 def main():
     ap = argparse.ArgumentParser(description="抖音博主视频文案 → 本地知识库")
+    ap.add_argument("--version", action="version", version=f"douyin-kb {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="采集并转写整个账号")
     b.add_argument("--url", required=True, help="抖音主页链接 / 短链 / 分享口令")
@@ -654,18 +836,23 @@ def main():
     b.add_argument("--limit", type=int, help="只处理前 N 条（测试用）")
     b.add_argument("--only", help="只处理指定视频ID，逗号分隔（重跑某条）")
     b.add_argument("--model", default="small", help="faster-whisper 模型: tiny/base/small/medium")
+    b.add_argument("--beam", type=int, default=5, help="beam_size：5=质量优先（默认），1=批量提速约一倍")
     b.add_argument("--dry-run", action="store_true", help="只列清单")
     b.add_argument("--refresh-cookie", action="store_true", help="强制重新取 cookie")
     b.add_argument("--cookie", help="指定 cookie.json 路径")
+    b.add_argument("--log-file", help="同时把输出追加写进这个日志文件")
     c = sub.add_parser("cookie", help="取/刷新 cookie")
     c.add_argument("--refresh", action="store_true")
     c.add_argument("--cookie", help="指定 cookie.json 路径")
+    c.add_argument("--log-file", help="同时写日志文件")
     d = sub.add_parser("doctor", help="开跑前自检（依赖/ffmpeg/模型/cookie/接口）")
     d.add_argument("--url", help="给一个主页或视频链接，顺便实测接口能否翻页")
     d.add_argument("--model", default="small", help="要检查的模型名")
     d.add_argument("--cookie", help="指定 cookie.json 路径")
+    d.add_argument("--log-file", help="同时写日志文件")
     args = ap.parse_args()
 
+    set_log_file(getattr(args, "log_file", None))
     ck_path = os.path.abspath(args.cookie) if getattr(args, "cookie", None) else COOKIE_FILE
 
     if args.cmd == "doctor":

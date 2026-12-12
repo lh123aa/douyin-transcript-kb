@@ -37,6 +37,13 @@ python scripts/douyin_kb.py doctor --url "https://www.douyin.com/user/MS4w..."
 ```
 
 全 ✅ 才开跑。出现 ❌ 就按提示处理，别硬跑——cookie 失效时它会白跑一页。
+自检判定翻页用的是接口的 `has_more` + 第二页实际条数，不再靠"≤20 条"猜（账号本身只有十几条也不会误报）。
+
+改完代码先跑单元测试（不联网、不加载模型，0.2 秒）：
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## 步骤
 
@@ -81,6 +88,13 @@ python scripts/douyin_kb.py build --url "https://www.douyin.com/user/MS4wLjABAAA
 
 想先小样验证：`--limit 2`。单独重跑某条：`--only <视频ID>`（可逗号分隔多条）。
 
+**速度/质量开关**：`--beam 5`（默认，质量优先）；批量补历史用 `--beam 1`。
+实测 268 秒视频：beam5 = 356 秒 / 1883 字，beam1 = 195~228 秒 / 1868~2062 字（快 1.6~1.8 倍），
+但 beam1 错字略多（如"图图"→"土毒"）、偶发段首 `- ` 伪符号（1.1.0 已自动剥），
+**适合先入库做草稿，正稿仍用 5**。机器慢（<1x 实时）时优先降 beam，其次降 `--model base`。
+
+**留日志**：加 `--log-file path/to/run.log`，输出同时进日志文件，方便定时任务事后查。
+
 **4. 验收**
 
 ```bash
@@ -106,6 +120,10 @@ head -30 "知识库/01-原文文案/01-xxx.md"
 ```
 
 清单与文案编号**按点赞重排**，每次 build 都会整体重排，所以编号会变，标题和视频ID不会。
+1.1.0 起：只重写内容有变化的文件（其余保留原 mtime，Obsidian/Git 同步不会满屏变化）；
+新文件全部落好后才删旧文件，中途崩了也不会把目录清空。
+
+两个视频标题完全一样时，文件名会自动补视频ID尾号（如 `07-同名标题-481609.md`），不会互相覆盖。
 
 图文作品跳过（只做视频）。有失败条目时进程退出码为 **2**，定时任务据此判断是否需要人管。
 
@@ -118,7 +136,8 @@ head -30 "知识库/01-原文文案/01-xxx.md"
 | `cookie 失效或接口拦截` | 签名/风控/cookie 过期 | 重跑 `cookie --refresh`；仍失败换 IP |
 | 视频下载失败 | 直链有时效 | 重跑一次，直链会重新签发 |
 | 转写为空 | 纯音乐/无口播/音轨异常 | 该条记 error，人工补或跳过 |
-| 转写又慢又糊 | Windows CPU 只有 0.5x 实时 | 换 8 核机器（3.5x），或 `--model base` |
+| 转写又慢又糊 | Windows CPU 只有 0.5x 实时 | 加 `--beam 1`；仍慢换 8 核机器（3.5x），或 `--model base` |
+| 下载中断/残片 | 直链被截断 | 1.1.0 起用 Content-Length 校验，残片会判失败并重下，不会写出半截文案 |
 | `Blocked by ArgusSecurityPlugin` | 裸请求没签名 | 必须走本脚本（内置 a_bogus 签名） |
 
 ## 定时增量
@@ -143,8 +162,11 @@ python scripts/douyin_kb.py build --url "..." --out /path/to/知识库
 
 ## 实现要点（改代码前先读）
 
-- `scripts/douyin_kb.py`：单文件入口，`build` / `cookie` / `doctor` 三个子命令
+- `scripts/douyin_kb.py`：单文件入口，`build` / `cookie` / `doctor` 三个子命令；`--version` 看版本
+- `tests/test_core.py`：纯函数与落盘逻辑的回归测试，改 `render/normalize/safe/resolve_target` 前后都跑一遍
 - `vendor/dtk/`：抖音 a_bogus 签名器（来自 Evil0ctal/Douyin_TikTok_Download_API v5.2.0，
   Apache-2.0，只保留 signing/core/platforms 子包），**不要手写签名，极易被风控**
 - 列表接口 `aweme/v1/web/aweme/post/` 靠 `max_cursor` + `has_more` 翻页
+- 401/403 不重试（重试只会多挨三次风控），429 才拉长退避
+- `_state/state.json` 带 `schema` 版本号，老数据里 `duration` 的 `14:21`/毫秒/秒三种写法会自动迁成 `duration_ms`
 - 转写提示词写死中文电商/知识付费语境，换领域改 `ASR_PROMPT` 提升专有名词准确率

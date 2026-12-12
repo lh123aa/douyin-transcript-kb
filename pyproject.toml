@@ -1,0 +1,14 @@
+# 说明：本仓库以"目录形式"分发（放进 skills/ 直接用），不走 PyPI；
+# 这里只放开发工具配置，避免出现一个装不上却写着 pip install 的假打包配置。
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+exclude = ["vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
+
+[tool.coverage.run]
+source = ["scripts"]
+omit = ["vendor/*", "tests/*"]
