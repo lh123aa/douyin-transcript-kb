@@ -20,7 +20,7 @@ import httpx
 from dtk.core.types import Platform
 from dtk.signing.base import RequestSpec, SigningSession, StaticFingerprint
 from dtk.signing.native.signer import NativeSigner
-from dtk.platforms.douyin.params import author_posts_params
+from dtk.platforms.douyin.params import author_posts_params, content_detail_params
 from dtk.platforms.douyin.endpoints import DouyinAPIEndpoints as EP
 
 # dtk 默认打 debug 日志，压到 WARNING 免得刷屏
@@ -44,33 +44,47 @@ def log(*a):
 
 
 # ---------------------------------------------------------------- 链接解析
-def resolve_sec_uid(text):
-    """从主页链接 / 分享短链 / 分享口令里解析出 sec_user_id。"""
+def resolve_target(text):
+    """解析输入，返回 ("user", sec_uid) 或 ("video", aweme_id)。
+
+    支持：主页链接、主页短链、单条视频链接（后续用详情接口反查作者）、
+    含链接的分享口令、裸 sec_uid。
+    """
     text = (text or "").strip()
     if re.fullmatch(r"MS4wLjABAAAA[\w\-]{10,}", text):
-        return text
+        return "user", text
 
     m = re.search(r"https?://[^\s\u4e00-\u9fa5]+", text)
     url = m.group(0).rstrip("/") if m else None
     if not url:
         raise SystemExit("没找到链接。请贴抖音主页链接，例如 https://www.douyin.com/user/MS4wLjABAAAA...")
 
-    if "/user/" in url:
-        uid = url.split("/user/")[1].split("?")[0].split("/")[0]
-        if uid.startswith("MS4w"):
-            return uid
+    def pick(u):
+        if "/user/" in u:
+            uid = u.split("/user/")[1].split("?")[0].split("/")[0]
+            if uid.startswith("MS4w"):
+                return "user", uid
+        for key in ("/video/", "/note/"):
+            if key in u:
+                vid = u.split(key)[1].split("?")[0].split("/")[0]
+                if vid.isdigit():
+                    return "video", vid
+        return None
 
-    # 短链：跟随跳转，从最终地址或跳转链里抠 sec_uid
+    got = pick(url)
+    if got:
+        return got
+
+    # 短链：跟随跳转，从最终地址或跳转链里抠
     log(f"解析短链 {url} …")
     with httpx.Client(follow_redirects=True, timeout=20, headers={"User-Agent": UA}) as c:
         r = c.get(url)
         cands = [str(r.url)] + [str(h.headers.get("location", "")) for h in r.history]
     for u in cands:
-        if "/user/" in u:
-            uid = u.split("/user/")[1].split("?")[0].split("/")[0]
-            if uid.startswith("MS4w"):
-                return uid
-    raise SystemExit("短链里没解析到用户 ID（可能过期或不是主页链接）。请直接贴 www.douyin.com/user/MS4w... 形式的主页地址。")
+        got = pick(u)
+        if got:
+            return got
+    raise SystemExit("短链解析失败（可能已过期）。请直接贴主页地址 https://www.douyin.com/user/MS4w... ，或单条视频地址。")
 
 
 # ---------------------------------------------------------------- cookie
@@ -413,11 +427,24 @@ async def run_build(args, ck):
     state = json.load(open(state_path, encoding="utf-8")) if os.path.exists(state_path) else {"videos": {}}
     vids = state.setdefault("videos", {})
 
-    sec_uid = resolve_sec_uid(args.url)
+    kind, val = resolve_target(args.url)
+
+    cli = Client(ck)
+    if kind == "video":
+        # 单条视频链接：用详情接口反查作者，再按作者整体采集
+        log(f"这是单条视频 {val}，反查作者…")
+        d = await cli.get(EP.POST_DETAIL, content_detail_params(aweme_id=val))
+        au = ((d or {}).get("aweme_detail") or {}).get("author") or {}
+        sec_uid = au.get("sec_uid")
+        if not sec_uid:
+            await cli.close()
+            raise SystemExit("视频详情拿不到作者信息（cookie 可能失效）。请直接贴主页地址。")
+        log(f"作者：{au.get('nickname')}  {sec_uid}")
+    else:
+        sec_uid = val
     state["sec_uid"] = sec_uid
     log(f"sec_user_id: {sec_uid}")
 
-    cli = Client(ck)
     items, err = await fetch_all(cli, sec_uid)
     if items is None:
         await cli.close()
