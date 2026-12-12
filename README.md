@@ -153,7 +153,7 @@ CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml
 │   ├── douyin_kb.py            # 单文件入口：build / cookie / doctor
 │   └── requirements.txt
 ├── tests/test_core.py          # 35 个离线单测
-├── .github/workflows/ci.yml    # ubuntu/windows × py3.9/3.12
+├── .github/workflows/ci.yml    # ubuntu/windows × py3.12/3.13
 └── vendor/dtk/                 # a_bogus 签名器（Apache-2.0，见 NOTICE.md）
 ```
 
@@ -165,13 +165,14 @@ CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml
   可用 `DOUYIN_KB_NO_AUTO_COOKIE=1` 关闭。匿名 cookie 不再覆盖已有的 cookie 文件
 - `doctor --prefetch`：把模型真的下载并加载一遍，部署时一次备齐
 - 新增 `install.ps1` / `install.sh` 一键部署
-- 新增 GitHub Actions CI（ubuntu + windows × py3.9/3.12）
+- 新增 GitHub Actions CI（ubuntu + windows × py3.12/3.13）
 - 新增 3 个单测覆盖 cookie 续期分支；修掉 manifest 读取未关文件的 ResourceWarning
 - 本地 cookie 只有匿名态时先去 9333 找登录态；支持 `DOUYIN_KB_COOKIE` 指定 cookie 路径
 - Windows 非 UTF-8 控制台（cp936/cp1252）不再因 ✅/→ 等字符崩掉
 - 明确最低 Python 3.12（签名器用 `enum.StrEnum` 与 PEP 695 泛型）；CI 覆盖 3.12/3.13 × ubuntu/windows，并跑 ruff
 - 贴单条视频链接时，这条会被排到队首（`--limit 1` 处理的就是它，不再按点赞抢第一条）
 - 新增 `adopt`：把旧版知识库（md + YAML 头）接管成 state，按点赞统一重排编号；空 state 但目录里有 md 时 build 会拒绝执行，防止重复编号
+- 接管后 build 会用线上元数据补齐收藏/评论/发布时间等旧数据缺失的字段，并落盘 state
 
 **1.1.0**
 
