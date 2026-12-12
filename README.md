@@ -104,7 +104,7 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --dry-run   # �
 ## 开发与测试
 
 ```bash
-python -m unittest discover -s tests -v     # 33 个用例，不联网、不加载模型，约 0.15 秒
+python -m unittest discover -s tests -v     # 35 个用例，不联网、不加载模型，约 0.15 秒
 python scripts/douyin_kb.py --version
 ```
 
@@ -152,7 +152,7 @@ CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml
 ├── scripts/
 │   ├── douyin_kb.py            # 单文件入口：build / cookie / doctor
 │   └── requirements.txt
-├── tests/test_core.py          # 33 个离线单测
+├── tests/test_core.py          # 35 个离线单测
 ├── .github/workflows/ci.yml    # ubuntu/windows × py3.9/3.12
 └── vendor/dtk/                 # a_bogus 签名器（Apache-2.0，见 NOTICE.md）
 ```

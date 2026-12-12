@@ -749,6 +749,17 @@ def adopt(ws, account=None):
     return 0
 
 
+def merge_online(vids, items):
+    """用线上元数据补齐已有条目（收藏/评论/时长/发布时间等），但保留已转写的 paras。"""
+    n = 0
+    for x in items:
+        aid = x["aweme_id"]
+        if aid in vids and vids[aid].get("paras"):
+            vids[aid] = {**vids[aid], **x, "paras": vids[aid]["paras"]}
+            n += 1
+    return n
+
+
 # ---------------------------------------------------------------- 主流程
 async def run_build(args, ck, ck_path):
     ws = os.path.abspath(args.out)
@@ -810,6 +821,10 @@ async def run_build(args, ck, ck_path):
     log(f"账号：{name}")
     log(f"线上作品 {len(items)} 条（图文 {sum(1 for x in items if x['is_image'])} 条会被跳过）")
 
+    # 接管来的旧数据只有正文，缺收藏/评论/时长/发布时间等线上字段，这里用线上元数据补齐，
+    # 但保留已有的 paras（不重复转写）。
+    merge_online(vids, items)
+
     todo = [x for x in items if not x["is_image"] and not (vids.get(x["aweme_id"], {}).get("paras"))]
     if args.only:
         want = {s.strip() for s in args.only.split(",") if s.strip()}
@@ -831,6 +846,7 @@ async def run_build(args, ck, ck_path):
 
     if not todo:
         n, chars = render(ws, name, state)
+        atomic_write(state_path, json.dumps(state, ensure_ascii=False, indent=1))
         log(f"没有新作品。知识库 {n} 条 / {chars} 字")
         return 0
 

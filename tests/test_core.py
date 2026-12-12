@@ -304,5 +304,24 @@ class TestAdopt(unittest.TestCase):
         self.assertEqual(kb.parse_count(""), 0)
 
 
+class TestMergeOnline(unittest.TestCase):
+    def test_keeps_paras_and_fills_meta(self):
+        vids = {"1": {"aweme_id": "1", "desc": "旧标题", "likes": 85000, "collects": 0, "paras": ["正文"]}}
+        items = [{"aweme_id": "1", "desc": "新标题", "likes": 143000, "collects": 1200,
+                  "comments": 30, "duration_ms": 861000, "create_time": 1700000000,
+                  "play_url": "http://x", "is_image": False}]
+        self.assertEqual(kb.merge_online(vids, items), 1)
+        self.assertEqual(vids["1"]["paras"], ["正文"])
+        self.assertEqual(vids["1"]["likes"], 143000)
+        self.assertEqual(vids["1"]["collects"], 1200)
+        self.assertEqual(vids["1"]["desc"], "新标题")
+
+    def test_skips_new_items(self):
+        vids = {}
+        items = [{"aweme_id": "2", "likes": 5, "paras": None}]
+        self.assertEqual(kb.merge_online(vids, items), 0)
+        self.assertEqual(vids, {})
+
+
 if __name__ == "__main__":
     unittest.main()
