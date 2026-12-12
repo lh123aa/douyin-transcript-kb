@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+cookie.json
+.douyin-kb/
+知识库/
+_cachedata/
+_cache/
+_state/
+*.mp4
+*.mp3
+*.wav
+*.log
+.DS_Store

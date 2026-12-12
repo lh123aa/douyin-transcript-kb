@@ -1,0 +1,8 @@
+httpx==0.27.2
+pydantic>=2.9,<3
+structlog>=24.1
+faster-whisper>=1.0
+opencc-python-reimplemented>=0.1.7
+numpy>=1.24
+# 可选：自动从 CloakBrowser(9333) 或 headless 取 cookie 时需要
+# playwright>=1.40

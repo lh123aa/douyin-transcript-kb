@@ -1,0 +1,128 @@
+---
+name: douyin-transcript-kb
+description: 把一个抖音博主主页下的所有视频批量转成文字，落成本地知识库（00-视频清单.md + 01-原文文案/*.md）。当用户给出抖音主页链接/分享短链，要求"把这个博主的视频文案都扒下来""做成语料库/知识库""定时追更某个博主"时使用。纯 HTTP 签名采集 + faster-whisper 本地转写，不依赖人工逐条下载。
+---
+
+# 抖音博主文案 → 本地知识库
+
+输入一个抖音主页链接，输出一套可检索的文案知识库。核心是纯 HTTP 采集（不需要滚动页面），
+浏览器只用来取一次登录 cookie。
+
+## 什么时候用
+
+- "把这个博主的视频文案全部提取出来" / "做成知识库"
+- 已有一个 `01-原文文案/` 目录，要**增量**补新视频
+- 要定时追更某个账号（见"定时增量"）
+
+不适用：只抓单条视频（直接跑 `build --limit 1` 即可，但别为一条建库）；
+需要评论/直播数据（本工具只取作品列表与视频音轨）。
+
+## 前置依赖
+
+```bash
+pip install -r scripts/requirements.txt      # httpx pydantic structlog faster-whisper opencc numpy
+ffmpeg -version                              # 抽音轨必需
+python scripts/douyin_kb.py --help
+```
+
+`playwright` 只在自动取 cookie 时需要；已有 `cookie.json` 可以不装。
+
+## 步骤
+
+**1. 拿到登录态 cookie（决定能抓多少）**
+
+抖音的作品列表接口翻页需要登录态。分三种情况：
+
+| 情况 | 结果 |
+|---|---|
+| cookie 里有 `sessionid`（登录过） | 全量翻页，历史视频全拿到 |
+| 只有匿名 cookie | 只能拿**最新 1 页（约 20 条）** |
+| 没有 cookie | 自动开 headless 抓匿名 cookie，同上一行 |
+
+推荐姿势：用已登录的 CloakBrowser（CDP 端口 9333）开着抖音，脚本会自动从浏览器读 cookie：
+
+```bash
+python scripts/douyin_kb.py cookie --refresh
+# 输出 "有 sessionid" 才能全量；"无 sessionid" 说明浏览器没登录抖音
+```
+
+没有 9333 时，手工导出：浏览器登录抖音 → 开发者工具 → Network → 任意 `douyin.com` 请求 →
+复制 Cookie 头 → 存成 JSON（`{"name":"value", ...}`）→ `--cookie path/to/cookie.json`。
+
+**2. 先看清单，确认账号抓对了**
+
+```bash
+python scripts/douyin_kb.py build --url "https://www.douyin.com/user/MS4wLjABAAAA..." \
+    --out ./知识库 --dry-run
+```
+
+输出账号昵称、线上作品数、待抓条数与标题预览。**条数明显偏少（≈20）就是 cookie 没登录态。**
+
+**3. 正式采集**
+
+```bash
+python scripts/douyin_kb.py build --url "https://www.douyin.com/user/MS4wLjABAAAA..." \
+    --out ./知识库 --model small
+```
+
+流程：全量翻页 → 逐条下载 mp4 → ffmpeg 抽 16k PCM → faster-whisper 转写 → 繁转简 →
+按停顿/长度分段 → 写 md。每条完成即落盘，中断可重跑续传（已完成的会跳过）。
+
+想先小样验证：`--limit 2`。
+
+**4. 验收**
+
+```bash
+ls 知识库/01-原文文案 | wc -l          # 应等于清单条数
+head -20 知识库/00-视频清单.md
+head -30 "知识库/01-原文文案/01-xxx.md"
+```
+
+校验四点：YAML 头字段齐全（视频ID/点赞/时长/链接）、正文是自然段不是一坨、
+没有满屏繁体、编号连续无重复。
+
+## 输出结构
+
+```
+知识库/
+├── 00-视频清单.md          # 按点赞降序的索引表
+├── 01-原文文案/
+│   └── 01-标题.md          # NN = 点赞排名，YAML 头 + 分段正文
+├── _state/state.json       # 采集状态，增量/续传靠它
+├── _state/manifest.json    # 本次写入的文件名，重排编号时只删自己写过的
+└── _cache/audio/           # 临时 mp4，转写完即删
+```
+
+清单与文案编号**按点赞重排**，每次 build 都会整体重排，所以编号会变，标题和视频ID不会。
+
+## 常见失败处置
+
+| 现象 | 原因 | 处置 |
+|---|---|---|
+| 线上作品 ≈20 条，翻页只有一页 | cookie 无 `sessionid` | 登录抖音后 `cookie --refresh` |
+| `cookie 失效或接口拦截` | 签名/风控/cookie 过期 | 重跑 `cookie --refresh`；仍失败换 IP |
+| 视频下载失败 | 直链有时效 | 重跑一次，直链会重新签发 |
+| 转写为空 | 纯音乐/无口播/音轨异常 | 该条记 error，人工补或跳过 |
+| 转写又慢又糊 | Windows CPU 只有 0.5x 实时 | 换 8 核机器（3.5x），或 `--model base` |
+| `Blocked by ArgusSecurityPlugin` | 裸请求没签名 | 必须走本脚本（内置 a_bogus 签名） |
+
+## 定时增量
+
+同一命令重复跑即可，只处理新视频：
+
+```bash
+# Linux crontab：每天 06:20 追更
+20 6 * * * cd /path/to/douyin-transcript-kb && /path/to/python scripts/douyin_kb.py build \
+  --url "https://www.douyin.com/user/MS4w..." --out /path/to/知识库 >> /tmp/douyin_kb.log 2>&1
+```
+
+Windows 用计划任务调同一条命令。**注意 cookie 会过期**，失效后日志里会出现
+"线上作品 21 条" 这类异常，需要重新登录刷新 cookie。
+
+## 实现要点（改代码前先读）
+
+- `scripts/douyin_kb.py`：单文件入口，`build` / `cookie` 两个子命令
+- `vendor/dtk/`：抖音 a_bogus 签名器（来自 Evil0ctal/Douyin_TikTok_Download_API v5.2.0，
+  Apache-2.0，只保留 signing/core/platforms 子包），**不要手写签名，极易被风控**
+- 列表接口 `aweme/v1/web/aweme/post/` 靠 `max_cursor` + `has_more` 翻页
+- 转写提示词写死中文电商/知识付费语境，换领域改 `ASR_PROMPT` 提升专有名词准确率
