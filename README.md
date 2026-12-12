@@ -28,8 +28,10 @@ python scripts/douyin_kb.py build --url "https://www.douyin.com/user/MS4wLjABAAA
 
 ```bash
 pip install -r scripts/requirements.txt
-ffmpeg -version        # 需要 ffmpeg 抽音轨
+ffmpeg -version        # 需要 ffmpeg 抽音轨，不在 PATH 时用 DOUYIN_KB_FFMPEG 指定全路径
 ```
+
+视频下载用 httpx 流式，不依赖系统 curl。
 
 **关键：cookie 里必须有 `sessionid`**（即登录过抖音）。没有登录态时接口只吐最新一页
 （约 20 条），这是抖音的权限限制，不是脚本 bug。
@@ -60,6 +62,8 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
 ```
 
 `--url` 支持主页链接、`v.douyin.com` 短链、整段分享口令。也接受直接的 `MS4wLjABAAAA...`。
+
+`--only <视频ID>` 可以单独重跑指定作品（逗号分隔多条），`--model tiny/base/small/medium` 换转写精度。
 
 已完成的条目记录在 `_state/state.json`，重跑只补新增，天然支持增量与断点续传。
 

@@ -238,14 +238,53 @@ async def account_name(cli, sec_uid):
 
 # ---------------------------------------------------------------- 下载 + 转写
 def download(url, dst):
+    """纯 httpx 流式下载，不依赖系统 curl（PATH 里没有 curl 的环境也能跑）。"""
     if os.path.exists(dst) and os.path.getsize(dst) > 1024 * 100:
         return True
     if not url:
         return False
-    subprocess.run(["curl", "-sL", "--max-time", "300", "-A", UA,
-                    "-H", "Referer: https://www.douyin.com/", url, "-o", dst],
-                   capture_output=True)
-    return os.path.exists(dst) and os.path.getsize(dst) > 1024 * 100
+    tmp = dst + ".part"
+    try:
+        with httpx.Client(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True,
+                          headers={"User-Agent": UA, "Referer": "https://www.douyin.com/"}) as c:
+            with c.stream("GET", url) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_bytes(1024 * 256):
+                        f.write(chunk)
+        os.replace(tmp, dst)
+    except Exception as e:
+        log(f"  下载异常：{e}")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+    return os.path.getsize(dst) > 1024 * 100
+
+
+def find_ffmpeg():
+    """ffmpeg 定位：环境变量 → PATH → 常见安装位置（Windows 下 PATH 常被裁掉）。"""
+    env = os.environ.get("DOUYIN_KB_FFMPEG")
+    if env and os.path.exists(env):
+        return env
+    import shutil
+    for name in ("ffmpeg", "ffmpeg.exe"):
+        p = shutil.which(name)
+        if p:
+            return p
+    cands = [
+        os.path.join(HOME, ".local", "bin", "ffmpeg.exe"),
+        os.path.join(HOME, ".local", "bin", "ffmpeg"),
+        r"C:\ffmpeg\bin\ffmpeg.exe",
+        r"D:\ffmpeg\bin\ffmpeg.exe",
+        "/usr/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+    ]
+    for p in cands:
+        if os.path.exists(p):
+            return p
+    raise RuntimeError("找不到 ffmpeg。装一个，或用环境变量 DOUYIN_KB_FFMPEG 指定全路径。")
 
 
 def load_asr(model_size, download_root):
@@ -257,7 +296,7 @@ def load_asr(model_size, download_root):
 
 def transcribe(path, model):
     import numpy as np
-    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "s16le",
+    pcm = subprocess.run([find_ffmpeg(), "-v", "error", "-i", path, "-f", "s16le",
                           "-ac", "1", "-ar", "16000", "-"], capture_output=True, check=True).stdout
     if not pcm:
         return []

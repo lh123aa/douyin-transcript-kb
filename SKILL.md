@@ -25,6 +25,9 @@ ffmpeg -version                              # 抽音轨必需
 python scripts/douyin_kb.py --help
 ```
 
+ffmpeg 不在 PATH 里时用环境变量指全路径：`DOUYIN_KB_FFMPEG=D:\ffmpeg\bin\ffmpeg.exe`。
+视频下载走 httpx，不依赖系统 curl。
+
 `playwright` 只在自动取 cookie 时需要；已有 `cookie.json` 可以不装。
 
 ## 步骤
@@ -68,7 +71,7 @@ python scripts/douyin_kb.py build --url "https://www.douyin.com/user/MS4wLjABAAA
 流程：全量翻页 → 逐条下载 mp4 → ffmpeg 抽 16k PCM → faster-whisper 转写 → 繁转简 →
 按停顿/长度分段 → 写 md。每条完成即落盘，中断可重跑续传（已完成的会跳过）。
 
-想先小样验证：`--limit 2`。
+想先小样验证：`--limit 2`。单独重跑某条：`--only <视频ID>`（可逗号分隔多条）。
 
 **4. 验收**
 
