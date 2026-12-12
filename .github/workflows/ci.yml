@@ -12,9 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.9 在 ubuntu-24.04 上装不上，这里用 22.04 覆盖它
-        os: [ubuntu-22.04, windows-latest]
-        python: ["3.9", "3.12"]
+        os: [ubuntu-latest, windows-latest]
+        # 内置签名器用到 enum.StrEnum，最低 3.11
+        python: ["3.11", "3.12"]
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"

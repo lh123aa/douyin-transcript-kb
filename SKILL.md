@@ -19,6 +19,8 @@ description: 把一个抖音博主主页下的所有视频批量转成文字，�
 
 ## 前置依赖
 
+Python **3.11+**（签名器用到 `enum.StrEnum`），外加 ffmpeg。
+
 ```bash
 pip install -r scripts/requirements.txt      # httpx pydantic structlog faster-whisper opencc numpy
 ffmpeg -version                              # 抽音轨必需

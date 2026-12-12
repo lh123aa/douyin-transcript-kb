@@ -28,6 +28,9 @@ for _s in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
+if sys.version_info < (3, 11):
+    raise SystemExit("需要 Python 3.11+（内置签名器用到 enum.StrEnum）")
+
 __version__ = "1.2.0"
 STATE_SCHEMA = 2
 
