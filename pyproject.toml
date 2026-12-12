@@ -2,7 +2,7 @@
 # 这里只放开发工具配置，避免出现一个装不上却写着 pip install 的假打包配置。
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py312"
 exclude = ["vendor"]
 
 [tool.ruff.lint]

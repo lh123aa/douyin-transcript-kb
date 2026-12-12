@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        # 内置签名器用到 enum.StrEnum，最低 3.11
-        python: ["3.11", "3.12"]
+        # 内置签名器用到 enum.StrEnum，最低 3.12（PEP 695 泛型）
+        python: ["3.12", "3.13"]
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: "utf-8"
