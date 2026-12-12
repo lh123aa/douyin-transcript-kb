@@ -618,6 +618,13 @@ def load_state(path):
     return st
 
 
+def prioritize(items, pinned=None):
+    """用户贴的是单条视频链接时，把这条排到最前（--limit 1 才符合直觉）。"""
+    if not pinned:
+        return items
+    return sorted(items, key=lambda x: 0 if x.get("aweme_id") == pinned else 1)
+
+
 def cleanup_leftovers(ws, max_age=3600):
     """清掉上次被强杀留下的 .part/.tmp（超过 1 小时才算残留，不干扰并发任务）。"""
     now = time.time()
@@ -696,6 +703,8 @@ async def run_build(args, ck, ck_path):
         want = {s.strip() for s in args.only.split(",") if s.strip()}
         todo = [x for x in todo if x["aweme_id"] in want] or \
                [x for x in items if x["aweme_id"] in want]  # 已入库的也允许重跑
+    if kind == "video":
+        todo = prioritize(todo, val)
     if args.limit:
         todo = todo[:args.limit]
     log(f"待处理 {len(todo)} 条（已有 {len(vids)} 条）")

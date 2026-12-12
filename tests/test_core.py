@@ -277,5 +277,16 @@ class TestGetCookie(unittest.TestCase):
         self.assertEqual(ck, {"ttwid": "anon"})
 
 
+class TestPrioritize(unittest.TestCase):
+    def test_pinned_video_goes_first(self):
+        items = [{"aweme_id": "a"}, {"aweme_id": "b"}, {"aweme_id": "c"}]
+        out = [x["aweme_id"] for x in kb.prioritize(items, "c")]
+        self.assertEqual(out, ["c", "a", "b"])
+
+    def test_no_pin_keeps_order(self):
+        items = [{"aweme_id": "a"}, {"aweme_id": "b"}]
+        self.assertEqual(kb.prioritize(items), items)
+
+
 if __name__ == "__main__":
     unittest.main()

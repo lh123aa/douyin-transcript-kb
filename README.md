@@ -100,7 +100,7 @@ python scripts/douyin_kb.py build --url "..." --out ./知识库 --model small
 ## 开发与测试
 
 ```bash
-python -m unittest discover -s tests -v     # 29 个用例，不联网、不加载模型，约 0.15 秒
+python -m unittest discover -s tests -v     # 31 个用例，不联网、不加载模型，约 0.15 秒
 python scripts/douyin_kb.py --version
 ```
 
@@ -147,7 +147,7 @@ CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml
 ├── scripts/
 │   ├── douyin_kb.py            # 单文件入口：build / cookie / doctor
 │   └── requirements.txt
-├── tests/test_core.py          # 29 个离线单测
+├── tests/test_core.py          # 31 个离线单测
 ├── .github/workflows/ci.yml    # ubuntu/windows × py3.9/3.12
 └── vendor/dtk/                 # a_bogus 签名器（Apache-2.0，见 NOTICE.md）
 ```
@@ -165,6 +165,7 @@ CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml
 - 本地 cookie 只有匿名态时先去 9333 找登录态；支持 `DOUYIN_KB_COOKIE` 指定 cookie 路径
 - Windows 非 UTF-8 控制台（cp936/cp1252）不再因 ✅/→ 等字符崩掉
 - 明确最低 Python 3.12（签名器用 `enum.StrEnum` 与 PEP 695 泛型）；CI 覆盖 3.12/3.13 × ubuntu/windows，并跑 ruff
+- 贴单条视频链接时，这条会被排到队首（`--limit 1` 处理的就是它，不再按点赞抢第一条）
 
 **1.1.0**
 
