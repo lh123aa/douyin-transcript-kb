@@ -12,8 +12,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # 3.9 在 ubuntu-24.04 上装不上，这里用 22.04 覆盖它
+        os: [ubuntu-22.04, windows-latest]
         python: ["3.9", "3.12"]
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v4
 

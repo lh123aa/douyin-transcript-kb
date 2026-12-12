@@ -20,6 +20,14 @@ import subprocess
 import sys
 import time
 
+# Windows 老控制台编码（cp936/cp1252）遇到 ✅/→ 会直接抛 UnicodeEncodeError，这里只放宽错误处理，
+# 不改编码（换编码反而会让中文变乱码）。
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(errors="replace")
+    except Exception:
+        pass
+
 __version__ = "1.2.0"
 STATE_SCHEMA = 2
 

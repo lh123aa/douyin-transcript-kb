@@ -161,6 +161,7 @@ CI 跑 ubuntu + windows × Python 3.9/3.12，配置见 `.github/workflows/ci.yml
 - 新增 GitHub Actions CI（ubuntu + windows × py3.9/3.12）
 - 新增 3 个单测覆盖 cookie 续期分支；修掉 manifest 读取未关文件的 ResourceWarning
 - 本地 cookie 只有匿名态时先去 9333 找登录态；支持 `DOUYIN_KB_COOKIE` 指定 cookie 路径
+- Windows 非 UTF-8 控制台（cp936/cp1252）不再因 ✅/→ 等字符崩掉
 
 **1.1.0**
 
